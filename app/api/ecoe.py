@@ -107,12 +107,15 @@ class EcoeChildResource(OpenECOEResource):
 
 
 class ManageOnlyToOne(fields.ToOne):
-    """Referencia a otro recurso que solo se serializa con permiso ``manage``
-    sobre la ECOE; para el resto de usuarios sale como ``null``."""
+    """Referencia a otro recurso que solo se serializa con permiso ``manage`` o
+    ``update`` sobre la ECOE; para el resto de usuarios sale como ``null``.
+
+    ``self.resource`` es el recurso propietario del campo (``ecoes``); el
+    referenciado (``jobs``) es ``self.target``."""
 
     def output(self, key, obj):
         permissions = self.resource.manager.get_permissions_for_item(obj)
-        if permissions.get("manage") is not True:
+        if permissions.get("manage") is not True and permissions.get("update") is not True:
             return None
         return super().output(key, obj)
 

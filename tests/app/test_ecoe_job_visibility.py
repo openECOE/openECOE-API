@@ -90,6 +90,8 @@ def datos():
         "superadmin": superadmin,
         "job_reports": job_reports,
         "job_csv": job_csv,
+        "org": org,
+        "sufijo": sufijo,
         "email": f"eval-{sufijo}@test.es",
     }
 
@@ -112,6 +114,64 @@ class TestEcoeJobVisibility:
         assert r.status_code == 200
         assert r.json["job_reports"] == {"$ref": f"{API_PREFIX}/jobs/{datos['job_reports'].id}"}
         assert r.json["job_csv"] == {"$ref": f"{API_PREFIX}/jobs/{datos['job_csv'].id}"}
+
+    def _jobs(self, email, datos):
+        r = self.client.get(
+            f"{API_PREFIX}/ecoes/{datos['ecoe'].id}", headers=_auth(email)
+        )
+        assert r.status_code == 200
+        return r.json["job_reports"], r.json["job_csv"]
+
+    def _refs(self, datos):
+        return (
+            {"$ref": f"{API_PREFIX}/jobs/{datos['job_reports'].id}"},
+            {"$ref": f"{API_PREFIX}/jobs/{datos['job_csv'].id}"},
+        )
+
+    def test_campo_vinculado_al_recurso_ecoes(self):
+        from app.api import api
+
+        campo = api.resources["ecoes"].schema.fields["job_reports"]
+        assert campo.resource.meta.name == "ecoes"
+        assert campo.target.meta.name == "jobs"
+
+    def test_coordinador_recibe_jobs(self, datos):
+        from app.model import db
+
+        # coordinador sin rol ni permisos: solo es el campo `user` de la ECOE
+        otro = _user(datos["org"], f"coord-{datos['sufijo']}@test.es")
+        datos["ecoe"].id_coordinator = otro.id
+        db.session.commit()
+        assert self._jobs(otro.email, datos) == self._refs(datos)
+
+    def test_permiso_manage_recibe_jobs(self, datos):
+        from app.model import db
+        from app.model.User import PermissionType
+
+        u = _user(
+            datos["org"], f"mng-{datos['sufijo']}@test.es",
+            perms=[
+                (PermissionType.READ, datos["ecoe"].id, "ecoes"),
+                (PermissionType.MANAGE, datos["ecoe"].id, "ecoes"),
+            ],
+        )
+        db.session.commit()
+        assert self._jobs(u.email, datos) == self._refs(datos)
+
+    def test_rol_administrador_con_read_recibe_jobs(self, datos):
+        from app.model import db
+        from app.model.User import PermissionType, RoleType
+
+        u = _user(
+            datos["org"], f"adm-{datos['sufijo']}@test.es",
+            roles=[RoleType.ADMIN],
+            perms=[(PermissionType.READ, datos["ecoe"].id, "ecoes")],
+        )
+        db.session.commit()
+        assert self._jobs(u.email, datos) == self._refs(datos)
+
+    def test_evaluador_sigue_con_jobs_null(self, datos):
+        assert self._jobs(datos["email"], datos) == (None, None)
 
     def test_evaluador_sigue_sin_leer_jobs_ni_users(self, datos):
         h = _auth(datos["email"])
