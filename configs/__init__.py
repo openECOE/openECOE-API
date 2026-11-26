@@ -75,6 +75,8 @@ class BaseConfig:
     DEFAULT_TEMPLATE_ROUTE = "template"
     # Cronómetro: en la misma máquina o contenedor (one-for-all) o en otro (OPENECOE_CHRONO_URL).
     CHRONO_ROUTE = os.environ.get("OPENECOE_CHRONO_URL", "http://localhost:5001")
+    # Segundos máximos de espera de lectura al cronómetro (la conexión espera 3 s).
+    CHRONO_TIMEOUT = float(os.environ.get("OPENECOE_CHRONO_TIMEOUT", "10"))
     
     
     """Potion configuration."""
