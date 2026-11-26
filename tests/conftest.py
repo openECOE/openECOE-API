@@ -202,9 +202,15 @@ def test_with_admin_user(app):
     from app.auth import login_manager
     from app.model.User import User
 
+    original = login_manager._request_callback
+
     @login_manager.request_loader
     def load_user_from_request(request):
         return User.query.filter_by(email="admin@openecoe.es").first()
+
+    yield
+    # Restaura el cargador original para no dejar autenticados como admin los tests posteriores.
+    login_manager._request_callback = original
 
 
 @pytest.fixture

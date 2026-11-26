@@ -199,3 +199,23 @@ def test_publish_y_draft_con_timeout_devuelven_504_sin_cambiar_estado(
     assert resp.status_code == 504, resp.get_data(as_text=True)
     db.session.expire_all()
     assert ECOE.query.get(ecoe_id).status == ECOEstatus(estado_inicial)
+
+
+def test_with_admin_user_restaura_el_cargador_original():
+    from app.auth import login_manager
+
+    original = login_manager._request_callback
+    gen = _fixture_sin_decorar()
+    next(gen)
+    assert login_manager._request_callback is not original
+    with pytest.raises(StopIteration):
+        next(gen)
+    assert login_manager._request_callback is original
+
+
+def _fixture_sin_decorar():
+    import tests.conftest as conftest
+
+    fn = conftest.test_with_admin_user
+    fn = getattr(fn, "__wrapped__", None) or getattr(fn, "__pytest_wrapped__").obj
+    return fn(None)
