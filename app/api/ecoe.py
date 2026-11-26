@@ -106,6 +106,20 @@ class EcoeChildResource(OpenECOEResource):
         }
 
 
+class ManageOnlyToOne(fields.ToOne):
+    """Referencia a otro recurso que solo se serializa con permiso ``manage`` o
+    ``update`` sobre la ECOE; para el resto de usuarios sale como ``null``.
+
+    ``self.resource`` es el recurso propietario del campo (``ecoes``); el
+    referenciado (``jobs``) es ``self.target``."""
+
+    def output(self, key, obj):
+        permissions = self.resource.manager.get_permissions_for_item(obj)
+        if permissions.get("manage") is not True and permissions.get("update") is not True:
+            return None
+        return super().output(key, obj)
+
+
 class EcoeResource(OpenECOEResource):
     areas = Relation("areas")
     stations = Relation("stations")
@@ -138,8 +152,8 @@ class EcoeResource(OpenECOEResource):
         organization = fields.ToOne("organizations", nullable=True)
         user = fields.ToOne("users", nullable=True)
         status = fields.String(enum=ECOEstatus, io="r")
-        job_reports = fields.ToOne("jobs", nullable=True)
-        job_csv = fields.ToOne("jobs",nullable=True)
+        job_reports = ManageOnlyToOne("jobs", nullable=True)
+        job_csv = ManageOnlyToOne("jobs", nullable=True)
 
     @staticmethod
     def get_ecoe_dict(ecoe):
