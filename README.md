@@ -49,7 +49,7 @@ juntos con nginx delante.
 ### Variables de entorno adicionales
 * OPENECOE_SECRET: Clave para firmar las cookies de sesión. Obligatoria en producción (el valor por defecto es público)
 * OPENECOE_CHRONO_URL: URL interna del cronómetro (por defecto, `http://localhost:5001`)
-* OPENECOE_CHRONO_TIMEOUT: Segundos máximos de espera de lectura en las llamadas de la API al cronómetro (por defecto, 10; la conexión espera 3). Si se supera, la API responde 504 «El cronómetro no responde»
+* OPENECOE_CHRONO_TIMEOUT: Segundos máximos de espera de lectura en las llamadas de la API al cronómetro (por defecto, 10; la conexión espera 3). Si se supera, la API responde 504 «El cronómetro no responde». Si el cronómetro no responde a tiempo, publicar y pasar a borrador devuelven 504 y no cambian el estado de la ECOE (con la conexión rechazada, siguen permitiéndolo)
 * OPENECOE_ARCHIVE_DIR: Directorio de los ficheros que generan los trabajos (exportaciones, informes). Por defecto, `archive` junto al código; en la imagen, `/tmp/openecoe-archive`
 * WEB_CONCURRENCY, GUNICORN_THREADS: Procesos e hilos por proceso de gunicorn (por defecto, 2 procesos por núcleo y 4 hilos)
 * BCRYPT_LOG_ROUNDS: Número de rondas de encriptación de la contraseña

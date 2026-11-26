@@ -21,8 +21,8 @@ import requests
 from flask import current_app
 from flask_login import current_user
 from flask_potion.exceptions import BackendConflict, PageNotFound
-from werkzeug.exceptions import GatewayTimeout
 from sqlalchemy.dialects import mysql
+from werkzeug.exceptions import GatewayTimeout
 from app.model import db
 from app.model.Station import Station
 from app.model.Area import Area
@@ -30,6 +30,7 @@ from app.model.Shift import Shift
 from app.model.Round import Round
 from app.model.Stage import Stage
 from app.model.Organization import Organization
+
 
 def _chrono_timeout():
     """Timeout (conexión, lectura) de las llamadas al cronómetro."""
@@ -233,7 +234,6 @@ class ECOE(db.Model):
         return self.__call_chrono(endpoint)
 
     def chrono_status(self):
-        endpoint = "rounds-status/%d" % self.id
         chrono_route = current_app.config["CHRONO_ROUTE"]
         url = f"{chrono_route}/rounds-status/{self.id}"
 
@@ -241,9 +241,9 @@ class ECOE(db.Model):
         try:
             r = requests.get(url=url, timeout=_chrono_timeout())
         except requests.exceptions.Timeout:
-            raise ChronoTimeout(url=endpoint)
+            raise ChronoTimeout(url=url)
         except requests.exceptions.ConnectionError:
-            raise ChronoNotFound(url=endpoint)
+            raise ChronoNotFound(url=url)
 
         if r.status_code != 200:
             raise BackendConflict(

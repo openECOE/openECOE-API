@@ -404,6 +404,9 @@ class EcoeResource(OpenECOEResource):
             # If chrono_status fails because the chrono service is unavailable,
             # allow proceeding to set ECOE to DRAFT. Only block when an active
             # round is reported by the chrono service.
+            # Ojo: si el cronómetro no responde a tiempo (ChronoTimeout) NO se
+            # captura aquí: devuelve 504 y no cambia el estado, a diferencia de
+            # una conexión rechazada (ChronoNotFound), que sí permite continuar.
             try:
                 rounds_status = ecoe.chrono_status()
             except (ChronoNotFound, BackendConflict):
@@ -661,11 +664,14 @@ def before_create_ecoe(sender, item):
 def before_update_ecoe(sender, item, changes):
     if "status" in changes.keys():
         if changes["status"] == ECOEstatus.PUBLISHED:
+            # ChronoTimeout no se captura: 504 y la ECOE no cambia de estado
+            # (solo la conexión rechazada permite continuar).
             try:
                 item.load_config()
             except ChronoNotFound:
                 pass
         elif changes["status"] in (ECOEstatus.DRAFT, ECOEstatus.ARCHIVED):
+            # Igual: ChronoTimeout → 504 sin cambiar el estado.
             try:
                 if item.chrono_token:
                     item.delete_config()

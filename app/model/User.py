@@ -80,11 +80,19 @@ class User(UserMixin, db.Model):
         # la fila durante el resto de la petición.
         if user.token_expiration < now + timedelta(seconds=expires_in / 2):
             user_id = user.id
-            User.query.filter_by(id=user_id).update(
+            # Condicionado al token y a que no haya caducado: si un logout lo
+            # revocó entre el SELECT y el UPDATE, no se reactiva.
+            updated = User.query.filter(
+                User.id == user_id,
+                User.token == token,
+                User.token_expiration >= now,
+            ).update(
                 {"token_expiration": now + timedelta(seconds=expires_in)},
                 synchronize_session=False,
             )
             db.session.commit()
+            if updated == 0:
+                return None
             user = db.session.get(User, user_id)
         return user
 

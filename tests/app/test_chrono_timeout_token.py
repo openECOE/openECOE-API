@@ -94,3 +94,108 @@ def test_chrono_timeout_es_504_con_mensaje_claro():
     exc = ChronoTimeout(url="http://x")
     assert exc.status_code == 504
     assert "no responde" in exc.as_dict()["message"]
+
+
+def test_check_token_revocado_entre_select_y_update_no_se_reactiva(monkeypatch):
+    """Si el logout se confirma tras el SELECT, el UPDATE no prolonga el token."""
+    from app.model import db
+    from app.model.User import User
+
+    _user_with_token(datetime.utcnow() + timedelta(seconds=1000))
+    real_filter = type(User.query).filter
+    state = {"done": False}
+
+    def filter_y_revoca(self, *args, **kwargs):
+        # Primer filter() con condiciones del UPDATE (más de un criterio): simula el logout.
+        if len(args) > 1 and not state["done"]:
+            state["done"] = True
+            db.session.execute(
+                db.update(User)
+                .where(User.token == "token-prueba-f2")
+                .values(token_expiration=datetime.utcnow() - timedelta(seconds=1))
+            )
+        return real_filter(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(User.query), "filter", filter_y_revoca)
+    assert User.check_token("token-prueba-f2", expires_in=86400) is None
+    assert state["done"]
+    monkeypatch.undo()
+    stored = db.session.execute(
+        db.select(User.token_expiration).where(User.token == "token-prueba-f2")
+    ).scalar()
+    assert stored < datetime.utcnow()
+
+
+def test_check_token_con_mas_de_la_mitad_no_ejecuta_update():
+    from sqlalchemy import event
+
+    from app.model import db
+    from app.model.User import User
+
+    _user_with_token(datetime.utcnow() + timedelta(seconds=70000))
+    sentencias = []
+
+    def registra(conn, cursor, statement, *args):
+        sentencias.append(statement.strip().upper())
+
+    event.listen(db.engine, "before_cursor_execute", registra)
+    try:
+        assert User.check_token("token-prueba-f2", expires_in=86400) is not None
+    finally:
+        event.remove(db.engine, "before_cursor_execute", registra)
+
+    assert sentencias, "debería haberse ejecutado al menos el SELECT"
+    assert not [s for s in sentencias if s.startswith(("UPDATE", "INSERT", "DELETE"))]
+
+
+def test_check_token_con_menos_de_la_mitad_ejecuta_un_update():
+    from sqlalchemy import event
+
+    from app.model import db
+    from app.model.User import User
+
+    _user_with_token(datetime.utcnow() + timedelta(seconds=1000))
+    sentencias = []
+
+    def registra(conn, cursor, statement, *args):
+        sentencias.append(statement.strip().upper())
+
+    event.listen(db.engine, "before_cursor_execute", registra)
+    try:
+        User.check_token("token-prueba-f2", expires_in=86400)
+    finally:
+        event.remove(db.engine, "before_cursor_execute", registra)
+
+    assert len([s for s in sentencias if s.startswith("UPDATE")]) == 1
+
+
+@pytest.fixture
+def cronometro_no_responde(monkeypatch):
+    def lento(*args, **kwargs):
+        raise requests.exceptions.ReadTimeout()
+
+    for name in ("post", "get", "delete"):
+        monkeypatch.setattr(requests, name, lento)
+
+
+@pytest.mark.parametrize("accion, estado_inicial", [("publish", "DRAFT"), ("draft", "PUBLISHED")])
+def test_publish_y_draft_con_timeout_devuelven_504_sin_cambiar_estado(
+    app, test_with_admin_user, cronometro_no_responde, accion, estado_inicial
+):
+    from app.model import db
+    from app.model.ECOE import ECOE, ECOEstatus
+    from app.model.Round import Round
+
+    ecoe = ECOE.query.filter_by(name="Test ECOE 2").first()
+    ecoe.status = ECOEstatus(estado_inicial)
+    ecoe.chrono_token = "t"
+    if not ecoe.rounds:
+        db.session.add(Round(id_ecoe=ecoe.id, round_code="R1", description="R1"))
+    db.session.commit()
+    ecoe_id = ecoe.id
+
+    resp = app.test_client().post("/backend/api/v1/ecoes/%d/%s" % (ecoe_id, accion))
+
+    assert resp.status_code == 504, resp.get_data(as_text=True)
+    db.session.expire_all()
+    assert ECOE.query.get(ecoe_id).status == ECOEstatus(estado_inicial)
