@@ -37,8 +37,19 @@ def _chrono_timeout():
     return (3, current_app.config.get("CHRONO_TIMEOUT", 10))
 
 
-class ChronoTimeout(PageNotFound):
-    """El cronómetro no responde a tiempo (504)."""
+class ChronoNotFound(PageNotFound):
+    def __init__(self, **kwargs):
+        self.data = kwargs
+        self.data.update(description="Chrono module not found")
+
+    def as_dict(self):
+        dct = super(PageNotFound, self).as_dict()
+        dct.update(self.data)
+        return dct
+
+
+class ChronoTimeout(ChronoNotFound):
+    """El cronómetro no responde a tiempo (504). Cuenta como cronómetro inaccesible."""
 
     werkzeug_exception = GatewayTimeout
 
@@ -49,17 +60,6 @@ class ChronoTimeout(PageNotFound):
     def as_dict(self):
         dct = super(PageNotFound, self).as_dict()
         dct["message"] = "El cronómetro no responde"
-        dct.update(self.data)
-        return dct
-
-
-class ChronoNotFound(PageNotFound):
-    def __init__(self, **kwargs):
-        self.data = kwargs
-        self.data.update(description="Chrono module not found")
-
-    def as_dict(self):
-        dct = super(PageNotFound, self).as_dict()
         dct.update(self.data)
         return dct
 

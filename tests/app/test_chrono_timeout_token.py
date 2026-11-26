@@ -178,27 +178,65 @@ def cronometro_no_responde(monkeypatch):
         monkeypatch.setattr(requests, name, lento)
 
 
-@pytest.mark.parametrize("accion, estado_inicial", [("publish", "DRAFT"), ("draft", "PUBLISHED")])
-def test_publish_y_draft_con_timeout_devuelven_504_sin_cambiar_estado(
-    app, test_with_admin_user, cronometro_no_responde, accion, estado_inicial
-):
+def _ecoe_con_ronda(estado):
     from app.model import db
     from app.model.ECOE import ECOE, ECOEstatus
     from app.model.Round import Round
 
     ecoe = ECOE.query.filter_by(name="Test ECOE 2").first()
-    ecoe.status = ECOEstatus(estado_inicial)
+    ecoe.status = ECOEstatus(estado)
     ecoe.chrono_token = "t"
     if not ecoe.rounds:
         db.session.add(Round(id_ecoe=ecoe.id, round_code="R1", description="R1"))
     db.session.commit()
-    ecoe_id = ecoe.id
+    return ecoe.id
+
+
+def _estado(ecoe_id):
+    from app.model import db
+    from app.model.ECOE import ECOE
+
+    db.session.expire_all()
+    return ECOE.query.get(ecoe_id).status.value
+
+
+@pytest.mark.parametrize(
+    "accion, estado_inicial, estado_final",
+    [("publish", "DRAFT", "PUBLISHED"), ("draft", "PUBLISHED", "DRAFT")],
+)
+def test_publish_y_draft_con_timeout_continuan(
+    app, test_with_admin_user, cronometro_no_responde, accion, estado_inicial, estado_final
+):
+    ecoe_id = _ecoe_con_ronda(estado_inicial)
 
     resp = app.test_client().post("/backend/api/v1/ecoes/%d/%s" % (ecoe_id, accion))
 
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert _estado(ecoe_id) == estado_final
+
+
+@pytest.mark.parametrize("ronda", ["RUNNING", "PAUSED"])
+def test_draft_con_cronometro_accesible_y_ronda_activa_devuelve_409(
+    app, test_with_admin_user, monkeypatch, ronda
+):
+    from app.model.ECOE import ECOE
+
+    ecoe_id = _ecoe_con_ronda("PUBLISHED")
+    monkeypatch.setattr(ECOE, "chrono_status", lambda self: {"1": ronda})
+
+    resp = app.test_client().post("/backend/api/v1/ecoes/%d/draft" % ecoe_id)
+
+    assert resp.status_code == 409, resp.get_data(as_text=True)
+    assert _estado(ecoe_id) == "PUBLISHED"
+
+
+def test_start_con_timeout_devuelve_504_por_http(app, test_with_admin_user, cronometro_no_responde):
+    ecoe_id = _ecoe_con_ronda("PUBLISHED")
+
+    resp = app.test_client().post("/backend/api/v1/ecoes/%d/start" % ecoe_id)
+
     assert resp.status_code == 504, resp.get_data(as_text=True)
-    db.session.expire_all()
-    assert ECOE.query.get(ecoe_id).status == ECOEstatus(estado_inicial)
+    assert "no responde" in resp.get_data(as_text=True)
 
 
 def test_with_admin_user_restaura_el_cargador_original():
