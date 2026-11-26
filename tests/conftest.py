@@ -179,7 +179,7 @@ def app(request):
 def _db(app, request):
     from app.model import db
 
-    # drop_all falla por el ciclo organization <-> job <-> user: se borran una a una
+    # drop_all() falla por el ciclo organization <-> job <-> user: se borran una a una.
     with db.engine.begin() as conn:
         conn.exec_driver_sql("SET FOREIGN_KEY_CHECKS=0")
         for table in reversed(db.metadata.sorted_tables):
