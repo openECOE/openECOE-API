@@ -21,6 +21,7 @@ import requests
 from flask import current_app
 from flask_login import current_user
 from flask_potion.exceptions import BackendConflict, PageNotFound
+from werkzeug.exceptions import GatewayTimeout
 from sqlalchemy.dialects import mysql
 from app.model import db
 from app.model.Station import Station
@@ -29,6 +30,27 @@ from app.model.Shift import Shift
 from app.model.Round import Round
 from app.model.Stage import Stage
 from app.model.Organization import Organization
+
+def _chrono_timeout():
+    """Timeout (conexión, lectura) de las llamadas al cronómetro."""
+    return (3, current_app.config.get("CHRONO_TIMEOUT", 10))
+
+
+class ChronoTimeout(PageNotFound):
+    """El cronómetro no responde a tiempo (504)."""
+
+    werkzeug_exception = GatewayTimeout
+
+    def __init__(self, **kwargs):
+        self.data = kwargs
+        self.data.update(description="Chrono module is not responding (timeout)")
+
+    def as_dict(self):
+        dct = super(PageNotFound, self).as_dict()
+        dct["message"] = "El cronómetro no responde"
+        dct.update(self.data)
+        return dct
+
 
 class ChronoNotFound(PageNotFound):
     def __init__(self, **kwargs):
@@ -147,11 +169,10 @@ class ECOE(db.Model):
 
         # sending post request and saving response as response object
         try:
-            r = requests.post(url=endpoint, json=config)
-        except (
-            requests.exceptions.ConnectionError,
-            requests.exceptions.ConnectTimeout,
-        ):
+            r = requests.post(url=endpoint, json=config, timeout=_chrono_timeout())
+        except requests.exceptions.Timeout:
+            raise ChronoTimeout(url=endpoint)
+        except requests.exceptions.ConnectionError:
             raise ChronoNotFound(url=endpoint)
         # extracting response text
         if r.status_code == 200:
@@ -169,12 +190,14 @@ class ECOE(db.Model):
 
     def delete_config(self):
         endpoint = "%s/%d" % (current_app.config["CHRONO_ROUTE"], self.id)
+        db.session.commit()
         try:
-            r = requests.delete(url=endpoint, headers={"tfc": self.chrono_token})
-        except (
-            requests.exceptions.ConnectionError,
-            requests.exceptions.ConnectTimeout,
-        ):
+            r = requests.delete(
+                url=endpoint, headers={"tfc": self.chrono_token}, timeout=_chrono_timeout()
+            )
+        except requests.exceptions.Timeout:
+            raise ChronoTimeout(url=endpoint)
+        except requests.exceptions.ConnectionError:
             raise ChronoNotFound(url=endpoint)
         # extracting response text
         if r.status_code == 200:
@@ -214,12 +237,12 @@ class ECOE(db.Model):
         chrono_route = current_app.config["CHRONO_ROUTE"]
         url = f"{chrono_route}/rounds-status/{self.id}"
 
+        db.session.commit()
         try:
-            r = requests.get(url=url)
-        except (
-            requests.exceptions.ConnectionError,
-            requests.exceptions.ConnectTimeout,
-        ):
+            r = requests.get(url=url, timeout=_chrono_timeout())
+        except requests.exceptions.Timeout:
+            raise ChronoTimeout(url=endpoint)
+        except requests.exceptions.ConnectionError:
             raise ChronoNotFound(url=endpoint)
 
         if r.status_code != 200:
@@ -238,13 +261,15 @@ class ECOE(db.Model):
         chrono_route = current_app.config["CHRONO_ROUTE"]
         url = f"{chrono_route}/loop/{self.id}"
 
-        body = dict(loop=loop)     
+        body = dict(loop=loop)
+        db.session.commit()
         try:
-            r = requests.post(url=url, headers={"tfc": self.chrono_token}, json=body)
-        except (
-            requests.exceptions.ConnectionError,
-            requests.exceptions.ConnectTimeout,
-        ):
+            r = requests.post(
+                url=url, headers={"tfc": self.chrono_token}, json=body, timeout=_chrono_timeout()
+            )
+        except requests.exceptions.Timeout:
+            raise ChronoTimeout(url=url)
+        except requests.exceptions.ConnectionError:
             raise ChronoNotFound(url=url)
         
         if r.status_code != 200:
@@ -267,12 +292,14 @@ class ECOE(db.Model):
     def __call_chrono(self, endpoint):
 
         endpoint = "%s/%s" % (current_app.config["CHRONO_ROUTE"], endpoint)
+        db.session.commit()
         try:
-            r = requests.post(url=endpoint, headers={"tfc": self.chrono_token})
-        except (
-            requests.exceptions.ConnectionError,
-            requests.exceptions.ConnectTimeout,
-        ):
+            r = requests.post(
+                url=endpoint, headers={"tfc": self.chrono_token}, timeout=_chrono_timeout()
+            )
+        except requests.exceptions.Timeout:
+            raise ChronoTimeout(url=endpoint)
+        except requests.exceptions.ConnectionError:
             raise ChronoNotFound(url=endpoint)
 
         # extracting response text
