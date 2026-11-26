@@ -257,6 +257,22 @@ class ECOE(db.Model):
         else:
             return r.json()
 
+    def has_active_chrono(self):
+        """True si el cronómetro es accesible y alguna ronda está RUNNING o PAUSED.
+
+        Cronómetro inaccesible (ChronoNotFound, incluido ChronoTimeout) o sin
+        estado utilizable (BackendConflict) cuentan como sin cronómetro activo.
+        """
+        if not self.rounds:
+            return False
+        try:
+            rounds_status = self.chrono_status()
+        except (ChronoNotFound, BackendConflict):
+            return False
+        if not rounds_status:
+            return False
+        return any(st in ("RUNNING", "PAUSED") for st in rounds_status.values())
+
     def loop(self, loop):
         chrono_route = current_app.config["CHRONO_ROUTE"]
         url = f"{chrono_route}/loop/{self.id}"

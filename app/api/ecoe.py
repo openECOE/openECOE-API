@@ -414,23 +414,7 @@ class EcoeResource(OpenECOEResource):
     def draft(self, ecoe) -> fields.Inline("self"):
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
 
-        if ecoe.rounds:
-            # If chrono_status fails because the chrono service is unavailable,
-            # allow proceeding to set ECOE to DRAFT. Only block when an active
-            # round is reported by the chrono service.
-            # Tanto la conexión rechazada como el timeout (ChronoTimeout hereda de
-            # ChronoNotFound) se consideran "cronómetro inaccesible" y permiten
-            # continuar; solo bloquea el cronómetro accesible con rondas activas.
-            try:
-                rounds_status = ecoe.chrono_status()
-            except (ChronoNotFound, BackendConflict):
-                rounds_status = None
-
-            if rounds_status:
-                for status in rounds_status.values():
-                    if status in ("RUNNING", "PAUSED"):
-                        raise Conflict(description=f"No se puede poner la ecoe {ecoe.id} en borrador mientras hay un cronometro activo")
-
+        # La comprobación de cronómetro activo vive en before_update_ecoe.
         return self.manager.update(item, {"status": ECOEstatus.DRAFT})
 
     @ItemRoute.POST("/loop", rel="loop")
@@ -685,6 +669,14 @@ def before_update_ecoe(sender, item, changes):
             except ChronoNotFound:
                 pass
         elif changes["status"] in (ECOEstatus.DRAFT, ECOEstatus.ARCHIVED):
+            # Antes de borrar la configuración: con rondas activas no se cambia
+            # de estado (lanza Conflict, 409, sin tocar la ECOE ni el cronómetro).
+            if item.status == ECOEstatus.PUBLISHED and item.has_active_chrono():
+                if changes["status"] == ECOEstatus.DRAFT:
+                    msg = f"No se puede poner la ecoe {item.id} en borrador mientras hay un cronometro activo"
+                else:
+                    msg = f"No se puede archivar la ecoe {item.id} mientras hay un cronometro activo"
+                raise Conflict(description=msg)
             # Igual: cronómetro inaccesible (rechazo o timeout) no impide pasar a
             # borrador o archivar.
             try:
