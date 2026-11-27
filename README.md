@@ -29,6 +29,12 @@ Antes del API: `.docker/deploy/alembic.sh` (migraciones) y `.docker/deploy/first
 inicial). La imagen `openecoe/one-for-all` (repositorio [docker](https://github.com/openECOE/docker)) los lanza todos
 juntos con nginx delante.
 
+## Informes PDF: plantillas sin recursos externos
+Norma de [ADR 0001](docs/adr/0001-informes-sin-recursos-externos.md): las plantillas de informe solo pueden usar **imágenes incrustadas**
+(`data:`). Al generar el PDF, `file://` y cualquier recurso de red (`http://`, `https://`…) están **bloqueados**, salvo los hosts `https`
+de `OPENECOE_REPORT_ALLOWED_HOSTS` (sin redirecciones). Un recurso bloqueado se omite, se registra un aviso en el log y el PDF se genera igualmente.
+La plantilla Jinja se ejecuta en un entorno aislado (sandbox) con autoescape de HTML: no puede acceder a atributos internos de Python.
+
 ## Variables de entorno
 ### Variables de entorno para la conexión con la base de datos
 * OPENECOE_DB_HOST: Dirección del servidor de la base de datos
@@ -51,6 +57,7 @@ juntos con nginx delante.
 * OPENECOE_CHRONO_URL: URL interna del cronómetro (por defecto, `http://localhost:5001`)
 * OPENECOE_CHRONO_TIMEOUT: Segundos máximos de espera de lectura en las llamadas de la API al cronómetro (por defecto, 10; la conexión espera 3). Si se supera, la API responde 504 «El cronómetro no responde». Si el cronómetro no responde a tiempo, las operaciones sobre el cronómetro devuelven 504, pero publicar, pasar a borrador y archivar una ECOE siguen siendo posibles (se considera cronómetro inaccesible) para poder reiniciarlo
 * OPENECOE_ARCHIVE_DIR: Directorio de los ficheros que generan los trabajos (exportaciones, informes). Por defecto, `archive` junto al código; en la imagen, `/tmp/openecoe-archive`
+* OPENECOE_REPORT_ALLOWED_HOSTS: Lista, separada por comas, de hosts `https` desde los que una plantilla de informe puede cargar recursos (por ejemplo, un logo corporativo). Vacía por defecto
 * WEB_CONCURRENCY, GUNICORN_THREADS: Procesos e hilos por proceso de gunicorn (por defecto, 2 procesos por núcleo y 4 hilos)
 * BCRYPT_LOG_ROUNDS: Número de rondas de encriptación de la contraseña
 * DEBUG: Si se activa, se mostrarán los errores en la consola
