@@ -14,6 +14,7 @@
 #      You should have received a copy of the GNU General Public License
 #      along with openECOE-API.  If not, see <https://www.gnu.org/licenses/>.
 import base64
+import logging
 import os
 from enum import Enum
 
@@ -36,6 +37,8 @@ def _chrono_timeout():
     """Timeout (conexión, lectura) de las llamadas al cronómetro."""
     return (3, current_app.config.get("CHRONO_TIMEOUT", 10))
 
+
+logger = logging.getLogger(__name__)
 
 class ChronoNotFound(PageNotFound):
     def __init__(self, **kwargs):
@@ -256,6 +259,37 @@ class ECOE(db.Model):
             )
         else:
             return r.json()
+
+    def has_active_chrono(self):
+        """True si el cronómetro es accesible y alguna ronda está RUNNING o PAUSED.
+
+        Cronómetro inaccesible (ChronoNotFound, incluido ChronoTimeout) o sin
+        estado utilizable (BackendConflict) cuentan como sin cronómetro activo.
+        """
+        if not self.rounds:
+            return False
+        try:
+            rounds_status = self.chrono_status()
+        except (ChronoNotFound, BackendConflict) as exc:
+            logger.warning(
+                "ECOE %s: estado del cronómetro no recuperable (%s); se permite el cambio de estado",
+                self.id, type(exc).__name__,
+            )
+            return False
+        except ValueError:
+            logger.warning(
+                "ECOE %s: el cronómetro respondió con un cuerpo no JSON; se permite el cambio de estado",
+                self.id,
+            )
+            return False
+        if not isinstance(rounds_status, dict):
+            logger.warning(
+                "ECOE %s: el cronómetro respondió con un estado que no es un diccionario (%s); "
+                "se permite el cambio de estado",
+                self.id, type(rounds_status).__name__,
+            )
+            return False
+        return any(st in ("RUNNING", "PAUSED") for st in rounds_status.values())
 
     def loop(self, loop):
         chrono_route = current_app.config["CHRONO_ROUTE"]
