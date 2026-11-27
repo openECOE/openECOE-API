@@ -19,6 +19,7 @@ from app.jobs import rq
 from flask import current_app
 import os
 import pandas as pd
+from sqlalchemy import text
 from app.model import db
 import json
 import datetime
@@ -33,11 +34,18 @@ def _fail_job(what: str):
     """Registra la traza y termina el trabajo actual como finalizado con error (`complete=true`, `file=null`).
 
     El modelo `Job` no tiene campo de error: un trabajo terminado sin fichero es un trabajo fallido, y no se deja
-    `complete=false` para siempre ni se reintenta un fallo que se repetiría igual.
+    `complete=false` para siempre ni se reintenta un fallo que se repetiría igual. Un fallo, también transitorio, ya no se
+    reintenta con rq (decisión asumida).
     """
     log.exception("Error en el trabajo: %s", what)
     db.session.rollback()
     rq.finish_job(file=None)
+
+
+def _remove_partial(path):
+    """Borra un fichero a medio escribir si el trabajo falla."""
+    if path and os.path.exists(path):
+        os.remove(path)
 
 
 @rq.job(timeout=300)
@@ -52,13 +60,13 @@ def export_csv(identidad, ecoe="", organization=""):
         cadena_parametros = ""
         if organization != "":
             cadena_parametros = "_org_" + organization
-            df_organization = pd.read_sql_query("SELECT * FROM organization WHERE id = " + organization, conexion)
+            df_organization = pd.read_sql_query(text("SELECT * FROM organization WHERE id = :id"), conexion, params={"id": int(organization)})
         else:
             df_organization = pd.read_sql_table("organization", conexion)
         #df_ecoe = pd.read_sql("SELECT * FROM shift", ecoe)
         if ecoe != "":
             cadena_parametros = "_ecoe_" + ecoe
-            df_ecoe_original = pd.read_sql("SELECT id, name, id_organization, id_coordinator, status FROM ecoe WHERE id = " + ecoe, conexion)
+            df_ecoe_original = pd.read_sql(text("SELECT id, name, id_organization, id_coordinator, status FROM ecoe WHERE id = :id"), conexion, params={"id": int(ecoe)})
         else:
             df_ecoe_original = pd.read_sql_table("ecoe", conexion)
         rq.set_task_progress(1)
@@ -185,6 +193,7 @@ def export_csv(identidad, ecoe="", organization=""):
         return filenamezip
         
     except Exception:
+        _remove_partial(locals().get("absolutefilepath"))
         _fail_job("exportación CSV de datos abiertos")
 
 @rq.job(timeout=300)
@@ -211,6 +220,7 @@ def generate_reports(id_ecoe: int):
     from app.statistics.export_ecoe import get_ecoe_data
 
     urlbase = None
+    zip_path = None
     try:
         rq.set_task_progress(1)
         template = load_template(id_ecoe)
@@ -242,6 +252,7 @@ def generate_reports(id_ecoe: int):
 
         filename = zipped_reports_filename(id_ecoe, False)
         absolute_url = f"{urlarchive}/{filename}"
+        zip_path = absolute_url + ".zip"
         shutil.make_archive(absolute_url, 'zip', root_dir = urlbase, base_dir = "./")
         shutil.rmtree(urlbase)
 
@@ -250,6 +261,7 @@ def generate_reports(id_ecoe: int):
     except Exception:
         if urlbase:
             shutil.rmtree(urlbase, ignore_errors=True)
+        _remove_partial(zip_path)
         _fail_job("generación de informes de la ECOE %s" % id_ecoe)
 
 def load_template(id_ecoe: int):

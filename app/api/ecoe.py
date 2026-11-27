@@ -41,6 +41,7 @@ from app.statistics.variables import get_variables
 from app.statistics.import_planners import get_student_rows_number, get_shift_rows_number, get_round_rows_number, get_assigned_planners_rows_number, set_student_in_planner, add_planner, bulk_import_planners
 import io
 import logging
+import re
 import tempfile
 from contextlib import contextmanager
 
@@ -296,7 +297,7 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.GET("/results", rel='results_evaluation_ecoe')
     def send_evaluativo_ecoe(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
         with _statistics_errors("los resultados de la ECOE"):
             return resultados_evaluativo_ecoe(ecoe=str(ecoe.id))
@@ -304,7 +305,7 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.GET("/results-csv", rel='results_csv')
     def send_evaluativo_ecoe_en_csv(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         file_path = os.path.join(os.path.dirname(current_app.instance_path), current_app.config.get("DEFAULT_ARCHIVE_ROUTE"))
@@ -322,11 +323,12 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.GET("/results-area", rel='results_by_area')
     def send_results_for_area(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         id_area = request.args.get('area')
-        if id_area is None or not id_area.isdigit():
+        # Solo dígitos ASCII y como máximo 9: str.isdigit() acepta «²» e int() podría desbordar la columna
+        if id_area is None or not re.fullmatch(r"[0-9]{1,9}", id_area):
             raise BadRequest(description="Falta el parámetro «area» o no es un identificador de área válido")
         if not Area.query.filter_by(id=int(id_area), id_ecoe=ecoe.id).first():
             raise NotFound(description="El área no existe en esta ECOE")
@@ -339,7 +341,7 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.GET("/results/item-score", rel='items_score_by_ecoe')
     def send_items_score(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         with _statistics_errors("la puntuación por ítem"):
@@ -351,7 +353,7 @@ class EcoeResource(OpenECOEResource):
     def get_results_report(self, ecoe) -> fields.List(fields.Inline(JobResource)):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         # Trabajo vigente de la ECOE, lo lanzara el usuario que lo lanzara
@@ -363,7 +365,7 @@ class EcoeResource(OpenECOEResource):
     def gen_results_report(self, ecoe) -> fields.Inline(JobResource):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         if not ReportTemplate.query.filter_by(id_ecoe=ecoe.id).first():
@@ -382,7 +384,7 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.GET("/results/variables")
     def get_variables(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         with _statistics_errors("las variables de resultados"):

@@ -25,8 +25,9 @@ def status():
         yo = Organization.query.first()
         if yo is not None:
             return "ok"
+        current_app.logger.error("Fallo al comprobar el estado: no hay ninguna organización")
     except Exception:
         current_app.logger.exception("Fallo al comprobar el estado")
-        response = jsonify({"message": "Error al comprobar el estado", "status": 503})
-        response.status_code = 503
-        return response
+    response = jsonify({"message": "Error al comprobar el estado", "status": 503})
+    response.status_code = 503
+    return response

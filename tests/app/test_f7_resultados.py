@@ -121,7 +121,8 @@ class TestRutasDeResultados:
         r = self._get(ecoe, f"results-area?area={vacia.id}")
         assert r.status_code == 200 and r.json == []
 
-    @pytest.mark.parametrize("query", ["", "?area=abc", "?area=1;DROP TABLE area", "?area="])
+    @pytest.mark.parametrize("query", ["", "?area=abc", "?area=1;DROP TABLE area", "?area=", "?area=%C2%B2",
+                                       "?area=99999999999999999999", "?area=1234567890"])
     def test_area_invalida_da_400_con_json(self, query):
         ecoe, _ = _crear_ecoe()
         r = self._get(ecoe, "results-area" + query)
@@ -334,7 +335,7 @@ class TestUrlFetcher:
         assert is_url_allowed("https://LOGOS.umh.es:443/logo.png", hosts)
         for url in ("http://logos.umh.es/logo.png", "https://otro.es/logo.png", "file:///etc/passwd",
                     "ftp://logos.umh.es/x", "https://logos.umh.es.evil.es/x", "https://logos.umh.es@evil.es/x",
-                    "https://user@logos.umh.es/x", "//logos.umh.es/x", "logo.png"):
+                    "https://user@logos.umh.es/x", "https://logos.umh.es:8443/x", "//logos.umh.es/x", "logo.png"):
             assert not is_url_allowed(url, hosts), url
 
     def test_por_defecto_solo_data(self, monkeypatch):
@@ -368,3 +369,60 @@ class TestUrlFetcher:
         with pytest.raises(ValueError):
             fetcher.fetch("https://otro.es/logo.png")
         assert len(llamadas) == 1
+
+
+class TestRonda2:
+    def test_estado_sin_organizacion_da_503_json(self, monkeypatch):
+        from app.status import bp  # noqa: F401
+        from flask import current_app
+
+        class Vacia:
+            @staticmethod
+            def first():
+                return None
+
+        monkeypatch.setattr("app.status.Organization", type("O", (), {"query": Vacia}))
+        r = current_app.test_client().get("/backend/status/")
+        assert r.status_code == 503 and r.json["status"] == 503
+
+    def test_zip_parcial_se_borra_si_make_archive_falla(self, trabajo_actual, monkeypatch):
+        import os
+        import shutil
+
+        from flask import current_app
+
+        from app.jobs.statistics import generate_reports
+
+        _datos_informe(monkeypatch)
+        ecoe, _ = _crear_ecoe()
+        _plantilla(ecoe, "<p>{{ full_name }}</p>")
+        archivo = os.path.join(os.path.dirname(current_app.instance_path), current_app.config.get("DEFAULT_ARCHIVE_ROUTE"))
+        parcial = os.path.join(archivo, f"grades-ecoe{ecoe.id}.zip")
+
+        def falla(base, *a, **k):
+            open(base + ".zip", "wb").write(b"parcial")
+            raise OSError("disco lleno")
+
+        monkeypatch.setattr(shutil, "make_archive", falla)
+        generate_reports(ecoe.id)
+        assert not os.path.exists(parcial) and not os.path.exists(os.path.join(archivo, f"ecoe-{ecoe.id}"))
+        assert _refrescar(trabajo_actual).file is None
+
+    def test_export_csv_parametrizado(self, trabajo_actual, caplog):
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from app.jobs.statistics import export_csv
+        from app.model.Organization import Organization
+
+        ecoe, _ = _crear_ecoe(con_datos=True)
+        org = str(Organization.query.first().id)
+        # Sin respuestas el export puede terminar con error, pero nunca por la consulta parametrizada.
+        with caplog.at_level(logging.ERROR):
+            export_csv(identidad="1", ecoe=str(ecoe.id), organization=org)
+        assert not any(isinstance(rec.exc_info[1], SQLAlchemyError) for rec in caplog.records if rec.exc_info)
+        assert _refrescar(trabajo_actual).complete is True
+        # Una cadena no numérica ya no llega al SQL: falla antes con ValueError y el trabajo termina marcado.
+        caplog.clear()
+        with caplog.at_level(logging.ERROR):
+            export_csv(identidad="1", ecoe="1 OR 1=1")
+        assert any(isinstance(rec.exc_info[1], ValueError) for rec in caplog.records if rec.exc_info)

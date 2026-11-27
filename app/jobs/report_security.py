@@ -22,16 +22,17 @@ def allowed_hosts() -> frozenset:
 
 
 def is_url_allowed(url: str, hosts) -> bool:
-    """``data:`` siempre; ``https`` solo a los `hosts` indicados (sin credenciales en la URL)."""
+    """``data:`` siempre; ``https`` solo a los `hosts` indicados (sin credenciales en la URL y solo en el puerto 443)."""
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme == "data":
         return True
     try:
         host = (parts.hostname or "").lower()
+        port = parts.port
     except ValueError:
         return False
-    return scheme == "https" and parts.username is None and host in hosts
+    return scheme == "https" and parts.username is None and port in (None, 443) and host in hosts
 
 
 def _block(url: str):
@@ -50,11 +51,12 @@ def report_url_fetcher(hosts=None):
 
     try:
         from weasyprint.urls import URLFetcher
-    except ImportError:  # WeasyPrint anterior a la clase URLFetcher: url_fetcher es una función
+    except ImportError:
+        # Falla cerrado: sin URLFetcher (que permite desactivar redirecciones) solo se admiten imágenes data:.
         from weasyprint import default_url_fetcher
 
         def fetcher(url, *args, **kwargs):
-            if not is_url_allowed(url, hosts):
+            if not is_url_allowed(url, frozenset()):
                 _block(url)
             return default_url_fetcher(url, *args, **kwargs)
 
