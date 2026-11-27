@@ -77,6 +77,18 @@ def _text(value):
     return value or None
 
 
+def _unquote(value):
+    """Quita el ``'`` inicial que la exportación añade ante ``=``, ``+``, ``-`` o ``@``; en otros casos no toca nada."""
+    if value is not None and len(value) > 1 and value[0] == "'" and value[1] in "=+-@":
+        return value[1:]
+    return value
+
+
+def _is_blank_row(raw) -> bool:
+    """Estudiante sin plaza (como lo exporta la exportación): turno, ronda, id_planner y orden vacíos."""
+    return all(_text(raw[c]) is None for c in ("shift_code", "round_code", "id_planner", "planner_order"))
+
+
 def _non_negative_int(value):
     """Entero >= 0 desde el texto de la celda (admite ``3`` y ``3.0``); ``None`` si no lo es."""
     value = _text(value)
@@ -93,7 +105,7 @@ def _non_negative_int(value):
 
 def _code(value):
     """Código de turno/ronda como texto; ``3.0`` (Excel numérico) equivale a ``3``."""
-    value = _text(value)
+    value = _unquote(_text(value))
     if value is not None and re.fullmatch(r"\d+\.0+", value):
         value = value.split(".")[0]
     return value
@@ -118,7 +130,8 @@ def validate_planner_rows(df: pd.DataFrame, ecoe_id: int) -> list[dict]:
         .filter(Student.id_ecoe == ecoe_id, Student.planner_order.isnot(None))
     ):
         occupied.setdefault((id_shift, id_round, order), set()).add(student_id)
-    in_file = {students[d] for d in (_text(v) for v in df["dni"]) if d in students}
+    in_file = {students[d] for d in (_unquote(_text(r["dni"])) for _, r in df.iterrows() if not _is_blank_row(r))
+               if d in students}
 
     rows, errors = [], []
     seen_slots, seen_dnis = {}, {}
@@ -127,7 +140,10 @@ def validate_planner_rows(df: pd.DataFrame, ecoe_id: int) -> list[dict]:
         row = int(index) + 2  # la fila 1 del Excel es la cabecera
         problems = []
 
-        dni = _text(raw["dni"])
+        if _is_blank_row(raw):
+            continue  # estudiante sin plaza: se ignora y no se modifica
+
+        dni = _unquote(_text(raw["dni"]))
         shift_code = _code(raw["shift_code"])
         round_code = _code(raw["round_code"])
         id_planner = _non_negative_int(raw["id_planner"])

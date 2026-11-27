@@ -311,7 +311,71 @@ class TestExportarPlanificadores:
         df = pd.read_excel(io.BytesIO(r.data), engine="openpyxl", dtype=str)
         assert sorted(df["dni"]) == ["11111111A", "22222222B"]
         assert (set(os.listdir(archivo)) if os.path.isdir(archivo) else None) == antes
-        assert len(pd.read_excel(io.BytesIO(self._exportar(datos["e1"].id).data), engine="openpyxl")) == 0
+        # La otra ECOE exporta solo sus estudiantes (sin plaza, con id_planner vacío).
+        df1 = pd.read_excel(io.BytesIO(self._exportar(datos["e1"].id).data), engine="openpyxl", dtype=str)
+        assert sorted(df1["dni"]) == ["11111111A", "22222222B"] and df1["id_planner"].isna().all()
+
+    def _roundtrip_datos(self, datos):
+        from datetime import datetime
+
+        from app.model import db
+        from app.model.Round import Round
+        from app.model.Shift import Shift
+        from app.model.Student import Student
+
+        e = datos["e2"]
+        db.session.add_all([
+            Shift(id_ecoe=e.id, shift_code="-1", time_start=datetime(2026, 1, 1, 9)),
+            Student(id_ecoe=e.id, name="Eva", surnames="Sin plaza", dni="44444444D"),
+            Student(id_ecoe=e.id, name="Raro", surnames="Dni", dni="=1+1"),
+        ])
+        db.session.commit()
+        r = self.client.post(
+            f"{API_PREFIX}/ecoes/{e.id}/planners/import",
+            data=_xlsx([_fila(turno="-1", orden=1), _fila("'=1+1", turno="T2", ronda="R2", orden=2)]),
+            content_type="multipart/form-data", headers=_auth("admin@openecoe.es"),
+        )
+        assert r.status_code == 200
+
+    def test_roundtrip_exportar_importar(self, datos):
+        self._roundtrip_datos(datos)
+        antes = _estado(datos["e2"].id)
+        assert antes["44444444D"] == (None, None) and antes["=1+1"][1] == 2
+        exportado = self._exportar(datos["e2"].id).data
+        r = self.client.post(
+            f"{API_PREFIX}/ecoes/{datos['e2'].id}/planners/import",
+            data={"file": (io.BytesIO(exportado), "e.xlsx")},
+            content_type="multipart/form-data", headers=_auth("admin@openecoe.es"),
+        )
+        assert r.status_code == 200, r.json
+        assert r.json == {"imported": 2}  # el estudiante sin plaza se ignora
+        assert _estado(datos["e2"].id) == antes
+
+    def test_fila_a_medias_vacia_es_error(self, datos):
+        fila = _fila()
+        fila[2] = None  # ronda vacía, resto con valor
+        r = self.client.post(
+            f"{API_PREFIX}/ecoes/{datos['e2'].id}/planners/import",
+            data=_xlsx([fila]), content_type="multipart/form-data", headers=_auth("admin@openecoe.es"),
+        )
+        assert r.status_code == 400 and r.json["errors"][0]["row"] == 2
+
+    def test_fila_vacia_no_modifica_al_estudiante(self, datos):
+        self._asignar(datos)
+        antes = _estado(datos["e2"].id)
+        vacia = ["", None, "", "Ana", "Pérez", "11111111A", None, None]
+        r = self.client.post(
+            f"{API_PREFIX}/ecoes/{datos['e2'].id}/planners/import",
+            data=_xlsx([vacia]), content_type="multipart/form-data", headers=_auth("admin@openecoe.es"),
+        )
+        assert r.status_code == 200 and r.json == {"imported": 0}
+        assert _estado(datos["e2"].id) == antes
+
+    def test_comilla_inicial_solo_se_quita_antes_de_formula(self):
+        from app.statistics.import_planners import _unquote
+
+        assert _unquote("'=A") == "=A" and _unquote("'-1") == "-1" and _unquote("'@x") == "@x" and _unquote("'+1") == "+1"
+        assert _unquote("'A") == "'A" and _unquote("''=A") == "''=A" and _unquote("'") == "'" and _unquote("A'=") == "A'="
 
     def test_exportacion_neutraliza_formulas(self, datos):
         from app.model import db
@@ -325,6 +389,14 @@ class TestExportarPlanificadores:
         assert set(df["name"]) == {"'=CMD()", "'-1+1"}
         assert "'@x" in set(df["surnames"])
         assert sorted(df["dni"]) == ["11111111A", "22222222B"]
+
+    def test_exportacion_neutraliza_dni(self, datos):
+        from app.model import db
+
+        datos["e2_estudiantes"][0].dni = "=2+2"
+        db.session.commit()
+        df = pd.read_excel(io.BytesIO(self._exportar(datos["e2"].id).data), engine="openpyxl", dtype=str)
+        assert "'=2+2" in set(df["dni"])
 
     def test_seis_exportaciones_simultaneas(self, app, datos):
         self._asignar(datos)
