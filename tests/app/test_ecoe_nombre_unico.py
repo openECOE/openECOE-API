@@ -1,3 +1,7 @@
+import uuid
+
+import pytest
+
 API = "/backend/api/v1/ecoes"
 MSG = "Ya existe una ECOE con ese nombre en la organización"
 
@@ -26,16 +30,18 @@ def _otra_org():
     from app.model import db
     from app.model.Organization import Organization
 
-    org = Organization(name="Otra organización f6")
-    db.session.add(org)
-    db.session.commit()
+    org = Organization.query.filter_by(name="Otra organización f6").first()
+    if org is None:
+        org = Organization(name="Otra organización f6")
+        db.session.add(org)
+        db.session.commit()
     return org.id
 
 
 def _total(nombre_normalizado):
     from app.model.ECOE import ECOE
 
-    return sum(1 for e in ECOE.query.all() if e.name.strip().lower() == nombre_normalizado)
+    return sum(1 for e in ECOE.query.all() if (e.name or "").strip().lower() == nombre_normalizado)
 
 
 def _post(app, nombre):
@@ -167,3 +173,36 @@ def test_helper_excluye_la_propia_ecoe(app, test_with_admin_user):
 
     assert ECOE.name_exists("helper f6", org) is True
     assert ECOE.name_exists("helper f6", org, exclude_id=ecoe_id) is False
+
+
+def test_clonar_ecoe_sin_nombre_no_da_500(app, test_with_admin_user):
+    from app.model import db
+    from app.model.ECOE import ECOE
+
+    ecoe_id = _crear("temporal f6")
+    ECOE.query.get(ecoe_id).name = None
+    db.session.commit()
+
+    resp = app.test_client().post("%s/%d/clone" % (API, ecoe_id))
+
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert ECOE.query.filter(ECOE.name == "ECOE").count() >= 1
+
+
+def test_clonar_ecoe_de_otra_organizacion_valida_en_la_del_usuario(app, test_with_admin_user):
+    base = "Ajena f6 " + uuid.uuid4().hex[:8]
+    ajena = _crear(base, id_org=_otra_org())
+    _crear(base)  # misma organización del usuario: el clon creado ahí no puede chocar
+
+    resp = app.test_client().post("%s/%d/clone" % (API, ajena))
+
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert _total(base.lower() + " copia") == 1
+
+
+@pytest.mark.parametrize("query", ["?name=", "?name=%20%20", ""])
+def test_importar_con_nombre_vacio_da_400(app, test_with_admin_user, query):
+    resp = app.test_client().post(API + "/import" + query, json=_fichero())
+
+    assert resp.status_code == 400, resp.get_data(as_text=True)
+    assert resp.get_json()["message"] == "El nombre de la ECOE no puede estar vacío"

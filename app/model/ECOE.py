@@ -22,7 +22,7 @@ from flask import current_app
 from flask_login import current_user
 from flask_potion.exceptions import BackendConflict, PageNotFound
 from sqlalchemy.dialects import mysql
-from werkzeug.exceptions import Conflict, GatewayTimeout
+from werkzeug.exceptions import BadRequest, Conflict, GatewayTimeout
 from app.model import db
 from app.model.Station import Station
 from app.model.Area import Area
@@ -64,6 +64,7 @@ class ChronoTimeout(ChronoNotFound):
         return dct
 
 
+NOMBRE_ECOE_VACIO = "El nombre de la ECOE no puede estar vacío"
 NOMBRE_ECOE_DUPLICADO = "Ya existe una ECOE con ese nombre en la organización"
 
 
@@ -118,7 +119,11 @@ class ECOE(db.Model):
 
     @staticmethod
     def check_unique_name(name, id_organization, exclude_id=None):
-        """Lanza 409 si el nombre ya existe en la organización."""
+        """Lanza 409 si el nombre ya existe en la organización.
+
+        Carrera conocida: dos peticiones simultáneas con el mismo nombre pueden pasar
+        ambas la comprobación (no hay restricción en la base de datos, por diseño).
+        """
         if ECOE.name_exists(name, id_organization, exclude_id):
             raise Conflict(description=NOMBRE_ECOE_DUPLICADO)
 
@@ -485,6 +490,8 @@ class ECOE(db.Model):
 
     @staticmethod
     def import_ecoe(ecoe, name):
+        if not name or not name.strip():
+            raise BadRequest(description=NOMBRE_ECOE_VACIO)
         ECOE.check_unique_name(name, current_user.id_organization)
         try:
             imported_ecoe = ECOE(name = name, id_organization = current_user.id_organization, id_coordinator = current_user.id)
@@ -514,12 +521,13 @@ class ECOE(db.Model):
     @staticmethod
     def clone_ecoe(ecoe_to_clone):
         try:
+            # Misma organización que usa import_ecoe al crear el clon
             ecoes = ECOE.query \
-                .filter(ECOE.id_organization == ecoe_to_clone.id_organization) \
+                .filter(ECOE.id_organization == current_user.id_organization) \
                 .all()
             suffix = " Copia"
 
-            clonned_ecoe_name = ecoe_to_clone.name
+            clonned_ecoe_name = (ecoe_to_clone.name or "").strip() or "ECOE"
             while any(clonned_ecoe_name.strip().lower() == (ecoe.name or "").strip().lower() for ecoe in ecoes):
                 clonned_ecoe_name = clonned_ecoe_name + suffix 
 

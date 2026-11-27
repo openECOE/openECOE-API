@@ -29,7 +29,7 @@ from app.api.jobs import JobResource
 from app.api.user import RoleType
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
-from app.model.ECOE import ECOE, ChronoNotFound, ECOEstatus
+from app.model.ECOE import ECOE, NOMBRE_ECOE_VACIO, ChronoNotFound, ECOEstatus
 from app.model.User import PermissionType
 import os
 from flask import send_file, current_app, request
@@ -540,10 +540,10 @@ class EcoeResource(OpenECOEResource):
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
         
-        name = request.args["name"]
+        name = request.args.get("name")
 
-        if name is None:
-            raise BadRequest
+        if not name or not name.strip():
+            raise BadRequest(description=NOMBRE_ECOE_VACIO)
         
         ecoe = {
             "areas": areas,
@@ -556,7 +556,7 @@ class EcoeResource(OpenECOEResource):
 
         try:
             ECOE.import_ecoe(ecoe, name)
-        except Conflict:
+        except (BadRequest, Conflict):
             raise
         except KeyError as e:
             raise InternalServerError(description=f"Archivo corrupto. Propiedad {e} no encontrada en el archivo")
@@ -573,7 +573,7 @@ class EcoeResource(OpenECOEResource):
         
         try:
             ECOE.clone_ecoe(ecoe)
-        except Conflict:
+        except (BadRequest, Conflict):
             raise
         except Exception as e:
             raise InternalServerError(description=str(e))
