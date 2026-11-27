@@ -30,7 +30,7 @@ from app.api.user import RoleType
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
 from app.model.Area import Area
-from app.model.ECOE import ECOE, ChronoNotFound, ECOEstatus
+from app.model.ECOE import ECOE, NOMBRE_ECOE_VACIO, ChronoNotFound, ECOEstatus
 from app.model.Job import Job
 from app.model.ReportTemplate import ReportTemplate
 from app.model.User import PermissionType
@@ -423,23 +423,7 @@ class EcoeResource(OpenECOEResource):
     def draft(self, ecoe) -> fields.Inline("self"):
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
 
-        if ecoe.rounds:
-            # If chrono_status fails because the chrono service is unavailable,
-            # allow proceeding to set ECOE to DRAFT. Only block when an active
-            # round is reported by the chrono service.
-            # Tanto la conexión rechazada como el timeout (ChronoTimeout hereda de
-            # ChronoNotFound) se consideran "cronómetro inaccesible" y permiten
-            # continuar; solo bloquea el cronómetro accesible con rondas activas.
-            try:
-                rounds_status = ecoe.chrono_status()
-            except (ChronoNotFound, BackendConflict):
-                rounds_status = None
-
-            if rounds_status:
-                for status in rounds_status.values():
-                    if status in ("RUNNING", "PAUSED"):
-                        raise Conflict(description=f"No se puede poner la ecoe {ecoe.id} en borrador mientras hay un cronometro activo")
-
+        # La comprobación de cronómetro activo vive en before_update_ecoe.
         return self.manager.update(item, {"status": ECOEstatus.DRAFT})
 
     @ItemRoute.POST("/loop", rel="loop")
@@ -549,10 +533,10 @@ class EcoeResource(OpenECOEResource):
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
         
-        name = request.args["name"]
+        name = request.args.get("name")
 
-        if name is None:
-            raise BadRequest
+        if not name or not name.strip():
+            raise BadRequest(description=NOMBRE_ECOE_VACIO)
         
         ecoe = {
             "areas": areas,
@@ -565,6 +549,8 @@ class EcoeResource(OpenECOEResource):
 
         try:
             ECOE.import_ecoe(ecoe, name)
+        except (BadRequest, Conflict):
+            raise
         except KeyError as e:
             raise InternalServerError(description=f"Archivo corrupto. Propiedad {e} no encontrada en el archivo")
         except (SQLAlchemyError, Exception) as e:
@@ -580,6 +566,8 @@ class EcoeResource(OpenECOEResource):
         
         try:
             ECOE.clone_ecoe(ecoe)
+        except (BadRequest, Conflict):
+            raise
         except Exception as e:
             raise InternalServerError(description=str(e))
         
@@ -681,10 +669,17 @@ def before_create_ecoe(sender, item):
     if not item.user:
         item.user = current_user
 
+    # Nombre único en la organización (activas y archivadas)
+    ECOE.check_unique_name(item.name, item.organization.id)
+
 
 # Update ECOE
 @signals.before_update.connect_via(EcoeResource)
 def before_update_ecoe(sender, item, changes):
+    # Solo se valida si cambia el nombre: un PATCH que no lo toca no se bloquea
+    if "name" in changes and changes["name"] != item.name:
+        ECOE.check_unique_name(changes["name"], item.id_organization, exclude_id=item.id)
+
     if "status" in changes.keys():
         if changes["status"] == ECOEstatus.PUBLISHED:
             # Conexión rechazada y timeout (ChronoTimeout) = cronómetro inaccesible:
@@ -694,6 +689,16 @@ def before_update_ecoe(sender, item, changes):
             except ChronoNotFound:
                 pass
         elif changes["status"] in (ECOEstatus.DRAFT, ECOEstatus.ARCHIVED):
+            # Antes de borrar la configuración: con rondas activas no se cambia
+            # de estado (lanza Conflict, 409, sin tocar la ECOE ni el cronómetro).
+            # Limitación asumida: hay una carrera entre esta comprobación y el cambio
+            # de estado (el cronómetro puede arrancar entre ambas llamadas).
+            if item.status == ECOEstatus.PUBLISHED and item.has_active_chrono():
+                if changes["status"] == ECOEstatus.DRAFT:
+                    msg = f"No se puede poner la ecoe {item.id} en borrador mientras hay un cronometro activo"
+                else:
+                    msg = f"No se puede archivar la ecoe {item.id} mientras hay un cronometro activo"
+                raise Conflict(description=msg)
             # Igual: cronómetro inaccesible (rechazo o timeout) no impide pasar a
             # borrador o archivar.
             try:
