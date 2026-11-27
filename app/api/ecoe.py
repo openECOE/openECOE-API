@@ -29,7 +29,7 @@ from app.api.jobs import JobResource
 from app.api.user import RoleType
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
-from app.model.ECOE import ECOE, ChronoNotFound, ECOEstatus
+from app.model.ECOE import ECOE, NOMBRE_ECOE_VACIO, ChronoNotFound, ECOEstatus
 from app.model.User import PermissionType
 import os
 from flask import send_file, current_app, request
@@ -524,10 +524,10 @@ class EcoeResource(OpenECOEResource):
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
         
-        name = request.args["name"]
+        name = request.args.get("name")
 
-        if name is None:
-            raise BadRequest
+        if not name or not name.strip():
+            raise BadRequest(description=NOMBRE_ECOE_VACIO)
         
         ecoe = {
             "areas": areas,
@@ -540,6 +540,8 @@ class EcoeResource(OpenECOEResource):
 
         try:
             ECOE.import_ecoe(ecoe, name)
+        except (BadRequest, Conflict):
+            raise
         except KeyError as e:
             raise InternalServerError(description=f"Archivo corrupto. Propiedad {e} no encontrada en el archivo")
         except (SQLAlchemyError, Exception) as e:
@@ -555,6 +557,8 @@ class EcoeResource(OpenECOEResource):
         
         try:
             ECOE.clone_ecoe(ecoe)
+        except (BadRequest, Conflict):
+            raise
         except Exception as e:
             raise InternalServerError(description=str(e))
         
@@ -656,10 +660,17 @@ def before_create_ecoe(sender, item):
     if not item.user:
         item.user = current_user
 
+    # Nombre único en la organización (activas y archivadas)
+    ECOE.check_unique_name(item.name, item.organization.id)
+
 
 # Update ECOE
 @signals.before_update.connect_via(EcoeResource)
 def before_update_ecoe(sender, item, changes):
+    # Solo se valida si cambia el nombre: un PATCH que no lo toca no se bloquea
+    if "name" in changes and changes["name"] != item.name:
+        ECOE.check_unique_name(changes["name"], item.id_organization, exclude_id=item.id)
+
     if "status" in changes.keys():
         if changes["status"] == ECOEstatus.PUBLISHED:
             # Conexión rechazada y timeout (ChronoTimeout) = cronómetro inaccesible:
