@@ -6,14 +6,19 @@ escribe nada (importación atómica).
 import io
 import math
 import re
+import zipfile
 
 import pandas as pd
+from flask import current_app
 
 from app.model import db
 from app.model import Planner, Round, Shift, Student
 
 REQUIRED_COLUMNS = ("dni", "shift_code", "round_code", "id_planner", "planner_order")
 MAX_ERRORS = 100
+MAX_PLANNER_ORDER = 100000
+MAX_ZIP_ENTRIES = 1000
+MAX_SHOWN_CHARS = 50
 
 
 class PlannerImportError(Exception):
@@ -25,18 +30,43 @@ class PlannerImportError(Exception):
         self.errors = errors or []
 
 
+def _check_zip(content: bytes):
+    """Rechaza antes de pandas los .xlsx que no son zip, descomprimen demasiado o tienen demasiadas entradas."""
+    limit = current_app.config.get("IMPORT_MAX_UNCOMPRESSED_BYTES", 50 * 1024 * 1024)
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            infos = archive.infolist()
+    except Exception:
+        raise PlannerImportError("El archivo no es un .xlsx válido.")
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise PlannerImportError("El archivo Excel contiene demasiadas partes internas.")
+    if sum(i.file_size for i in infos) > limit:
+        raise PlannerImportError("El contenido del archivo Excel es demasiado grande.")
+
+
 def read_planners_file(content: bytes) -> pd.DataFrame:
     """Lee el Excel. Cualquier fallo de lectura sale con un mensaje genérico (sin rutas ni trazas)."""
+    _check_zip(content)
     try:
         df = pd.read_excel(io.BytesIO(content), engine="openpyxl", dtype=str)
     except Exception:
         raise PlannerImportError("No se ha podido leer el archivo Excel. Comprueba que es un .xlsx válido.")
+
+    max_rows = current_app.config.get("IMPORT_MAX_ROWS", 20000)
+    if len(df) > max_rows:
+        raise PlannerImportError("El archivo tiene demasiadas filas (máximo %d)." % max_rows)
 
     df.columns = [str(c).strip() for c in df.columns]
     missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
     if missing:
         raise PlannerImportError("Faltan columnas obligatorias: %s." % ", ".join(missing))
     return df
+
+
+def _short(value) -> str:
+    """Valor del Excel recortado para copiarlo a un mensaje."""
+    value = str(value)
+    return value if len(value) <= MAX_SHOWN_CHARS else value[:MAX_SHOWN_CHARS] + "…"
 
 
 def _text(value):
@@ -70,18 +100,28 @@ def _code(value):
 
 
 def validate_planner_rows(df: pd.DataFrame, ecoe_id: int) -> list[dict]:
-    """Valida todas las filas contra la ECOE ``ecoe_id``; devuelve las filas listas o lanza ``PlannerImportError``."""
+    """Valida todas las filas contra la ECOE ``ecoe_id``; devuelve las filas listas o lanza ``PlannerImportError``.
+
+    El planificador es ``(turno, ronda)``; ``id_planner`` del fichero solo se valida como dato.
+    """
     shifts = {s.shift_code: s.id for s in Shift.query.filter_by(id_ecoe=ecoe_id)}
     rounds = {r.round_code: r.id for r in Round.query.filter_by(id_ecoe=ecoe_id)}
     students = {}
     for student in Student.query.filter_by(id_ecoe=ecoe_id):
         students.setdefault(student.dni, student.id)
 
+    # Plazas ya ocupadas en la BD: (turno, ronda, orden) -> ids de estudiantes de esta ECOE
+    occupied = {}
+    for student_id, id_shift, id_round, order in (
+        db.session.query(Student.id, Planner.id_shift, Planner.id_round, Student.planner_order)
+        .join(Planner, Student.id_planner == Planner.id)
+        .filter(Student.id_ecoe == ecoe_id, Student.planner_order.isnot(None))
+    ):
+        occupied.setdefault((id_shift, id_round, order), set()).add(student_id)
+    in_file = {students[d] for d in (_text(v) for v in df["dni"]) if d in students}
+
     rows, errors = [], []
     seen_slots, seen_dnis = {}, {}
-
-    def fail(row, message):
-        errors.append({"row": row, "message": message})
 
     for index, raw in df.iterrows():
         row = int(index) + 2  # la fila 1 del Excel es la cabecera
@@ -96,43 +136,47 @@ def validate_planner_rows(df: pd.DataFrame, ecoe_id: int) -> list[dict]:
         if dni is None:
             problems.append("el DNI está vacío")
         elif dni not in students:
-            problems.append("el DNI '%s' no existe en esta ECOE" % dni)
+            problems.append("el DNI '%s' no existe en esta ECOE" % _short(dni))
         if shift_code is None:
             problems.append("el código de turno está vacío")
         elif shift_code not in shifts:
-            problems.append("el turno '%s' no existe en esta ECOE" % shift_code)
+            problems.append("el turno '%s' no existe en esta ECOE" % _short(shift_code))
         if round_code is None:
             problems.append("el código de ronda está vacío")
         elif round_code not in rounds:
-            problems.append("la ronda '%s' no existe en esta ECOE" % round_code)
+            problems.append("la ronda '%s' no existe en esta ECOE" % _short(round_code))
         if id_planner is None:
             problems.append("id_planner debe ser un número entero no negativo")
         if planner_order is None:
             problems.append("planner_order debe ser un número entero no negativo")
+        elif planner_order > MAX_PLANNER_ORDER:
+            problems.append("planner_order no puede superar %d" % MAX_PLANNER_ORDER)
+            planner_order = None
 
-        if id_planner is not None and planner_order is not None:
-            slot = (id_planner, planner_order)
+        if planner_order is not None and shift_code in shifts and round_code in rounds:
+            slot = (shifts[shift_code], rounds[round_code], planner_order)
             if slot in seen_slots:
-                problems.append("repite (id_planner, planner_order) = (%d, %d) de la fila %d"
-                                % (id_planner, planner_order, seen_slots[slot]))
+                problems.append("repite el turno, la ronda y el orden de la fila %d" % seen_slots[slot])
             else:
                 seen_slots[slot] = row
+                if occupied.get(slot, set()) - in_file:
+                    problems.append("el orden %d de ese turno y ronda ya está ocupado por otro estudiante "
+                                    "que no está en el fichero" % planner_order)
         if dni is not None and dni in students:
             if dni in seen_dnis:
-                problems.append("el DNI '%s' ya aparece en la fila %d" % (dni, seen_dnis[dni]))
+                problems.append("el DNI '%s' ya aparece en la fila %d" % (_short(dni), seen_dnis[dni]))
             else:
                 seen_dnis[dni] = row
 
         if problems:
             joined = "; ".join(problems)
-            fail(row, joined[0].upper() + joined[1:] + ".")
+            errors.append({"row": row, "message": joined[0].upper() + joined[1:] + "."})
             continue
 
         rows.append({
             "student_id": students[dni],
             "id_shift": shifts[shift_code],
             "id_round": rounds[round_code],
-            "id_planner": id_planner,
             "planner_order": planner_order,
         })
 
@@ -147,19 +191,20 @@ def validate_planner_rows(df: pd.DataFrame, ecoe_id: int) -> list[dict]:
 
 
 def bulk_import_planners(ecoe_id: int, rows: list[dict]) -> int:
-    """Asigna estudiantes a planificadores de la ECOE ``ecoe_id`` en una única transacción."""
+    """Asigna estudiantes a planificadores (turno, ronda) de la ECOE ``ecoe_id`` en una única transacción.
+
+    El id del planificador lo asigna siempre la BD.
+    """
     if not rows:
         return 0
 
     try:
-        shift_ids = {r["id_shift"] for r in rows}
-        round_ids = {r["id_round"] for r in rows}
         planners_map = {
             (p.id_shift, p.id_round): p
-            for p in Planner.query.filter(Planner.id_shift.in_(shift_ids), Planner.id_round.in_(round_ids))
+            for p in Planner.query.filter(
+                Planner.id_shift.in_({r["id_shift"] for r in rows}),
+                Planner.id_round.in_({r["id_round"] for r in rows}))
         }
-        proposed_ids = {r["id_planner"] for r in rows}
-        taken_ids = {pid for (pid,) in db.session.query(Planner.id).filter(Planner.id.in_(proposed_ids))}
         students = {s.id: s for s in Student.query.filter(
             Student.id_ecoe == ecoe_id, Student.id.in_({r["student_id"] for r in rows}))}
 
@@ -168,10 +213,6 @@ def bulk_import_planners(ecoe_id: int, rows: list[dict]) -> int:
             planner = planners_map.get(key)
             if planner is None:
                 planner = Planner(id_shift=data["id_shift"], id_round=data["id_round"])
-                # Se usa el id propuesto solo si está libre (puede ser de otra ECOE).
-                if data["id_planner"] not in taken_ids and data["id_planner"] > 0:
-                    planner.id = data["id_planner"]
-                    taken_ids.add(data["id_planner"])
                 db.session.add(planner)
                 db.session.flush()
                 planners_map[key] = planner

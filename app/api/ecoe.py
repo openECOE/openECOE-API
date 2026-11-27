@@ -587,11 +587,15 @@ class EcoeResource(OpenECOEResource):
     def import_planners(self, ecoe):
         self._require_manage(ecoe)
 
+        max_bytes = current_app.config.get("IMPORT_MAX_BYTES", 5 * 1024 * 1024)
+        # Se rechaza antes de leer el cuerpo (el margen cubre la cabecera multipart).
+        if request.content_length is not None and request.content_length > max_bytes + 1024 * 1024:
+            return {"message": "El archivo supera el tamaño máximo permitido (%d MB)" % max(1, max_bytes // (1024 * 1024))}, 400
+
         file = request.files.get("file")
         if not file:
             return {"message": "No se ha recibido archivo"}, 400
 
-        max_bytes = current_app.config.get("IMPORT_MAX_BYTES", 5 * 1024 * 1024)
         if not (file.filename or "").lower().endswith(".xlsx"):
             return {"message": "El archivo debe tener extensión .xlsx"}, 400
         content = file.stream.read(max_bytes + 1)

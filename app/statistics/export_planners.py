@@ -18,9 +18,19 @@ def get_students_planners(ecoe_id: int) -> pd.DataFrame:
     return pd.read_sql(query, db.engine, params={"ecoe_id": ecoe_id})
 
 
+def _neutralize_formula(value):
+    """Evita la inyección de fórmulas en Excel: prefija con ``'`` el texto que empieza por = + - @."""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def planners_to_xlsx(ecoe_id: int) -> io.BytesIO:
     """Excel de planificadores de la ECOE generado en memoria (sin ficheros temporales)."""
     buffer = io.BytesIO()
-    get_students_planners(ecoe_id).to_excel(buffer, engine="openpyxl")
+    df = get_students_planners(ecoe_id)
+    for column in ("shift_code", "round_code", "name", "surnames"):
+        df[column] = df[column].map(_neutralize_formula)
+    df.to_excel(buffer, engine="openpyxl")
     buffer.seek(0)
     return buffer

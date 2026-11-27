@@ -2,6 +2,7 @@ import base64
 import io
 import os
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
@@ -204,6 +205,72 @@ class TestImportarPlanificadores:
         assert r.status_code == 400 and "tamaño" in r.json["message"]
         assert _estado(datos["e2"].id)["11111111A"] == (None, None)
 
+    def test_mismo_turno_ronda_orden_con_distinto_id_planner(self, datos):
+        r = self._importar(datos["e2"], data=_xlsx([_fila(id_planner=1, orden=3), _fila("22222222B", id_planner=2, orden=3)]))
+        assert r.status_code == 400
+        assert r.json["errors"] == [{"row": 3, "message": r.json["errors"][0]["message"]}]
+        assert "fila 2" in r.json["errors"][0]["message"]
+
+    def test_plaza_ocupada_por_estudiante_fuera_del_fichero(self, datos):
+        assert self._importar(datos["e2"], data=_xlsx([_fila(orden=1)])).status_code == 200
+        r = self._importar(datos["e2"], data=_xlsx([_fila("22222222B", orden=1)]))
+        assert r.status_code == 400 and r.json["errors"][0]["row"] == 2
+        assert "ocupado" in r.json["errors"][0]["message"]
+        # Si el ocupante también está en el fichero (lo mueve), es válido.
+        r = self._importar(datos["e2"], data=_xlsx([_fila("22222222B", orden=1), _fila(orden=2)]))
+        assert r.status_code == 200 and r.json == {"imported": 2}
+
+    def test_id_planner_enorme_no_se_usa_como_clave(self, datos):
+        from app.model import db
+        from app.model.Planner import Planner
+
+        r = self._importar(datos["e2"], data=_xlsx([_fila(id_planner=2000000000)]))
+        assert r.status_code == 200
+        pid = _estado(datos["e2"].id)["11111111A"][0]
+        assert pid < 1000000
+        assert db.session.get(Planner, pid) is not None
+
+    @pytest.mark.parametrize("orden", [100001, 10 ** 12])
+    def test_planner_order_fuera_de_rango(self, datos, orden):
+        r = self._importar(datos["e2"], data=_xlsx([_fila(orden=orden)]))
+        assert r.status_code == 400 and r.json["errors"][0]["row"] == 2
+
+    def test_zip_bomb(self, app, datos, monkeypatch):
+        monkeypatch.setitem(app.config, "IMPORT_MAX_UNCOMPRESSED_BYTES", 10000)
+        bomba = io.BytesIO()
+        with zipfile.ZipFile(bomba, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("relleno.xml", b"0" * 5_000_000)
+        assert len(bomba.getvalue()) < 100000
+        r = self._importar(datos["e2"], data={"file": (io.BytesIO(bomba.getvalue()), "p.xlsx")})
+        assert r.status_code == 400 and "demasiado grande" in r.json["message"]
+
+    def test_no_es_zip(self, datos):
+        r = self._importar(datos["e2"], data={"file": (io.BytesIO(b"x" * 50), "p.xlsx")})
+        assert r.status_code == 400 and "no es un .xlsx" in r.json["message"]
+
+    def test_demasiadas_filas(self, app, datos, monkeypatch):
+        monkeypatch.setitem(app.config, "IMPORT_MAX_ROWS", 3)
+        r = self._importar(datos["e2"], data=_xlsx([_fila("11111111A", orden=i) for i in range(1, 5)]))
+        assert r.status_code == 400 and "filas" in r.json["message"]
+
+    def test_content_length_excesivo_se_rechaza_antes_de_leer(self, app, datos, monkeypatch):
+        monkeypatch.setitem(app.config, "IMPORT_MAX_BYTES", 100)
+        r = self.client.post(
+            f"{API_PREFIX}/ecoes/{datos['e2'].id}/planners/import",
+            data=b"x" * (2 * 1024 * 1024), content_type="multipart/form-data; boundary=x",
+            headers=_auth("admin@openecoe.es"),
+        )
+        assert r.status_code == 400 and "tamaño" in r.json["message"]
+
+    def test_valores_largos_se_recortan_en_los_mensajes(self, datos):
+        r = self._importar(datos["e2"], data=_xlsx([_fila("Z" * 500)]))
+        assert r.status_code == 400
+        assert len(r.json["errors"][0]["message"]) < 200
+
+    def test_solo_cabecera_importa_cero(self, datos):
+        r = self._importar(datos["e2"], data=_xlsx([]))
+        assert r.status_code == 200 and r.json == {"imported": 0}
+
     def test_sin_manage_es_403_y_no_toca_nada(self, datos):
         from app.model import db
         from app.model.User import Permission, PermissionType, User
@@ -245,6 +312,19 @@ class TestExportarPlanificadores:
         assert sorted(df["dni"]) == ["11111111A", "22222222B"]
         assert (set(os.listdir(archivo)) if os.path.isdir(archivo) else None) == antes
         assert len(pd.read_excel(io.BytesIO(self._exportar(datos["e1"].id).data), engine="openpyxl")) == 0
+
+    def test_exportacion_neutraliza_formulas(self, datos):
+        from app.model import db
+
+        datos["e2_estudiantes"][0].name = "=CMD()"
+        datos["e2_estudiantes"][0].surnames = "@x"
+        datos["e2_estudiantes"][1].name = "-1+1"
+        db.session.commit()
+        self._asignar(datos)
+        df = pd.read_excel(io.BytesIO(self._exportar(datos["e2"].id).data), engine="openpyxl", dtype=str)
+        assert set(df["name"]) == {"'=CMD()", "'-1+1"}
+        assert "'@x" in set(df["surnames"])
+        assert sorted(df["dni"]) == ["11111111A", "22222222B"]
 
     def test_seis_exportaciones_simultaneas(self, app, datos):
         self._asignar(datos)
