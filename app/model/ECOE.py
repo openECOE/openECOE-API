@@ -14,6 +14,7 @@
 #      You should have received a copy of the GNU General Public License
 #      along with openECOE-API.  If not, see <https://www.gnu.org/licenses/>.
 import base64
+import logging
 import os
 from enum import Enum
 
@@ -22,7 +23,7 @@ from flask import current_app
 from flask_login import current_user
 from flask_potion.exceptions import BackendConflict, PageNotFound
 from sqlalchemy.dialects import mysql
-from werkzeug.exceptions import GatewayTimeout
+from werkzeug.exceptions import BadRequest, Conflict, GatewayTimeout
 from app.model import db
 from app.model.Station import Station
 from app.model.Area import Area
@@ -36,6 +37,8 @@ def _chrono_timeout():
     """Timeout (conexión, lectura) de las llamadas al cronómetro."""
     return (3, current_app.config.get("CHRONO_TIMEOUT", 10))
 
+
+logger = logging.getLogger(__name__)
 
 class ChronoNotFound(PageNotFound):
     def __init__(self, **kwargs):
@@ -62,6 +65,10 @@ class ChronoTimeout(ChronoNotFound):
         dct["message"] = "El cronómetro no responde"
         dct.update(self.data)
         return dct
+
+
+NOMBRE_ECOE_VACIO = "El nombre de la ECOE no puede estar vacío"
+NOMBRE_ECOE_DUPLICADO = "Ya existe una ECOE con ese nombre en la organización"
 
 
 class ECOEstatus(str, Enum):
@@ -96,6 +103,32 @@ class ECOE(db.Model):
     report_templates = db.relationship("ReportTemplate", backref="ecoe")
     job_reports = db.relationship("Job", foreign_keys=[id_job_reports])
     job_csv = db.relationship("Job",foreign_keys=[id_job_csv])
+
+    @staticmethod
+    def name_exists(name, id_organization, exclude_id=None) -> bool:
+        """¿Hay otra ECOE (activa o archivada) con ese nombre en la organización?
+
+        Ignora mayúsculas y espacios en los extremos. ``exclude_id`` deja fuera la propia ECOE.
+        """
+        normalized = (name or "").strip().lower()
+        query = ECOE.query.filter(
+            ECOE.id_organization == id_organization,
+            db.func.lower(db.func.trim(ECOE.name)) == normalized,
+        )
+        if exclude_id is not None:
+            query = query.filter(ECOE.id != exclude_id)
+        with db.session.no_autoflush:
+            return query.first() is not None
+
+    @staticmethod
+    def check_unique_name(name, id_organization, exclude_id=None):
+        """Lanza 409 si el nombre ya existe en la organización.
+
+        Carrera conocida: dos peticiones simultáneas con el mismo nombre pueden pasar
+        ambas la comprobación (no hay restricción en la base de datos, por diseño).
+        """
+        if ECOE.name_exists(name, id_organization, exclude_id):
+            raise Conflict(description=NOMBRE_ECOE_DUPLICADO)
 
     @property
     def configuration(self):
@@ -256,6 +289,37 @@ class ECOE(db.Model):
             )
         else:
             return r.json()
+
+    def has_active_chrono(self):
+        """True si el cronómetro es accesible y alguna ronda está RUNNING o PAUSED.
+
+        Cronómetro inaccesible (ChronoNotFound, incluido ChronoTimeout) o sin
+        estado utilizable (BackendConflict) cuentan como sin cronómetro activo.
+        """
+        if not self.rounds:
+            return False
+        try:
+            rounds_status = self.chrono_status()
+        except (ChronoNotFound, BackendConflict) as exc:
+            logger.warning(
+                "ECOE %s: estado del cronómetro no recuperable (%s); se permite el cambio de estado",
+                self.id, type(exc).__name__,
+            )
+            return False
+        except ValueError:
+            logger.warning(
+                "ECOE %s: el cronómetro respondió con un cuerpo no JSON; se permite el cambio de estado",
+                self.id,
+            )
+            return False
+        if not isinstance(rounds_status, dict):
+            logger.warning(
+                "ECOE %s: el cronómetro respondió con un estado que no es un diccionario (%s); "
+                "se permite el cambio de estado",
+                self.id, type(rounds_status).__name__,
+            )
+            return False
+        return any(st in ("RUNNING", "PAUSED") for st in rounds_status.values())
 
     def loop(self, loop):
         chrono_route = current_app.config["CHRONO_ROUTE"]
@@ -460,6 +524,9 @@ class ECOE(db.Model):
 
     @staticmethod
     def import_ecoe(ecoe, name):
+        if not name or not name.strip():
+            raise BadRequest(description=NOMBRE_ECOE_VACIO)
+        ECOE.check_unique_name(name, current_user.id_organization)
         try:
             imported_ecoe = ECOE(name = name, id_organization = current_user.id_organization, id_coordinator = current_user.id)
             db.session.add(imported_ecoe)
@@ -488,13 +555,14 @@ class ECOE(db.Model):
     @staticmethod
     def clone_ecoe(ecoe_to_clone):
         try:
+            # Misma organización que usa import_ecoe al crear el clon
             ecoes = ECOE.query \
-                .filter(ECOE.id_organization == ecoe_to_clone.id_organization) \
+                .filter(ECOE.id_organization == current_user.id_organization) \
                 .all()
             suffix = " Copia"
 
-            clonned_ecoe_name = ecoe_to_clone.name
-            while any(clonned_ecoe_name == ecoe.name for ecoe in ecoes):
+            clonned_ecoe_name = (ecoe_to_clone.name or "").strip() or "ECOE"
+            while any(clonned_ecoe_name.strip().lower() == (ecoe.name or "").strip().lower() for ecoe in ecoes):
                 clonned_ecoe_name = clonned_ecoe_name + suffix 
 
             ECOE.import_ecoe(ecoe_to_clone.export(), clonned_ecoe_name)

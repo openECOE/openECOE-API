@@ -17,10 +17,10 @@ from enum import Enum
 
 from flask_login import current_user
 from flask_potion import fields, signals
-from flask_potion.exceptions import BackendConflict, ItemNotFound
+from flask_potion.exceptions import BackendConflict, ItemNotFound, PotionException
 from flask_potion.instances import Instances
 from flask_potion.routes import ItemRoute, Relation, Route
-from werkzeug.exceptions import Forbidden, NotFound, Conflict, InternalServerError, BadRequest
+from werkzeug.exceptions import Forbidden, NotFound, Conflict, InternalServerError, BadRequest, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import export
@@ -29,7 +29,10 @@ from app.api.jobs import JobResource
 from app.api.user import RoleType
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
-from app.model.ECOE import ECOE, ChronoNotFound, ECOEstatus
+from app.model.Area import Area
+from app.model.ECOE import ECOE, NOMBRE_ECOE_VACIO, ChronoNotFound, ECOEstatus
+from app.model.Job import Job
+from app.model.ReportTemplate import ReportTemplate
 from app.model.User import PermissionType
 import os
 from flask import send_file, current_app, request
@@ -37,11 +40,26 @@ from app.statistics import  resultados_evaluativo_ecoe, get_results_for_area, ge
 from app.statistics.variables import get_variables
 from app.statistics.export_planners import planners_to_xlsx
 from app.statistics.import_planners import PlannerImportError, bulk_import_planners, read_planners_file, validate_planner_rows
-import tempfile
+import io
 import logging
+import re
+import tempfile
+from contextlib import contextmanager
 
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _statistics_errors(what):
+    """Los errores inesperados de estadística salen como HTTP 500 con JSON {message, status} y se registran con traza."""
+    try:
+        yield
+    except (HTTPException, PotionException):
+        raise
+    except Exception:
+        logger.exception("Error al calcular %s", what)
+        raise InternalServerError(description="Error al calcular %s" % what)
 
 class Location(int, Enum):
     ARCHIVE_ONLY = 1
@@ -259,11 +277,7 @@ class EcoeResource(OpenECOEResource):
 
         
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
-        job = current_user.jobs.filter_by(
-            id=item.id_job_csv
-        )
-
-        return job
+        return Job.query.filter_by(id=item.id_job_csv)
 
     @ItemRoute.POST("/csv")
     def gen_csv_asinc_ecoe(self, ecoe) -> fields.Inline(JobResource):
@@ -284,86 +298,80 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.GET("/results", rel='results_evaluation_ecoe')
     def send_evaluativo_ecoe(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
-        return resultados_evaluativo_ecoe(ecoe=str(ecoe.id))
- 
+        with _statistics_errors("los resultados de la ECOE"):
+            return resultados_evaluativo_ecoe(ecoe=str(ecoe.id))
+
     @ItemRoute.GET("/results-csv", rel='results_csv')
     def send_evaluativo_ecoe_en_csv(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         file_path = os.path.join(os.path.dirname(current_app.instance_path), current_app.config.get("DEFAULT_ARCHIVE_ROUTE"))
-        file_name = resultados_evaluativo_ecoe(ecoe=str(ecoe.id),datatype="csv")
+        with _statistics_errors("el CSV de resultados"):
+            file_name = resultados_evaluativo_ecoe(ecoe=str(ecoe.id), datatype="csv")
+            full_path = os.path.join(file_path, file_name)
+            with open(full_path, mode='rb') as file:  # b is important -> binary
+                file_content = file.read()
+            os.remove(full_path)
 
-        with open(file_path + "/" + file_name, mode='rb') as file: # b is important -> binary
-            fileContent = file.read(-1)
-
-        os.remove(os.path.join(file_path, file_name))
-         
-        ficherotemporal=tempfile.TemporaryFile()
-        
-        ficherotemporal.write(fileContent)
-        
-        ficherotemporal.seek(0)
-        
-        return send_file(ficherotemporal,
+        return send_file(io.BytesIO(file_content),
                          download_name=file_name,
                          as_attachment=True)
-        
+
     @ItemRoute.GET("/results-area", rel='results_by_area')
     def send_results_for_area(self, ecoe):
-        try:
-            object_permissions = self.manager.get_permissions_for_item(ecoe)
-            if "manage" in object_permissions and object_permissions["manage"] is not True:
-                raise Forbidden
-                
-            from collections import defaultdict
-            id_area = request.args['area']
-            id_ecoe = str(ecoe.id)
-            dataFrame = get_results_for_area(id_area, id_ecoe)  
-            
-            dd = defaultdict(list)
-            cadena = dataFrame.to_dict('records',into=dd)
-            return cadena
-        except AttributeError as err:
-            error = "Error de atributo (Resultados por Área)"
-            for arg in err.args:
-                error = error + arg
-            return "ko - Error: " + error
+        object_permissions = self.manager.get_permissions_for_item(ecoe)
+        if object_permissions.get("manage") is not True:
+            raise Forbidden
+
+        id_area = request.args.get('area')
+        # Solo dígitos ASCII y como máximo 9: str.isdigit() acepta «²» e int() podría desbordar la columna
+        if id_area is None or not re.fullmatch(r"[0-9]{1,9}", id_area):
+            raise BadRequest(description="Falta el parámetro «area» o no es un identificador de área válido")
+        if not Area.query.filter_by(id=int(id_area), id_ecoe=ecoe.id).first():
+            raise NotFound(description="El área no existe en esta ECOE")
+
+        with _statistics_errors("los resultados por área"):
+            data_frame = get_results_for_area(id_area, str(ecoe.id))
+            # Un área sin preguntas devuelve un DataFrame vacío: lista vacía
+            return data_frame.to_dict('records') if not data_frame.empty else []
 
     @ItemRoute.GET("/results/item-score", rel='items_score_by_ecoe')
     def send_items_score(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
-        
-        questions_df = get_questions_data(ecoe.id)
-        statistics_df = get_items_score(questions_df)
-        return statistics_df.to_dict('records')
+
+        with _statistics_errors("la puntuación por ítem"):
+            questions_df = get_questions_data(ecoe.id)
+            statistics_df = get_items_score(questions_df)
+            return statistics_df.to_dict('records')
 
     @ItemRoute.GET("/results/report")
     def get_results_report(self, ecoe) -> fields.List(fields.Inline(JobResource)):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
+        # Trabajo vigente de la ECOE, lo lanzara el usuario que lo lanzara
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
-        job = current_user.jobs.filter_by(
-            id=item.id_job_reports
-        )
-        return job
+        return Job.query.filter_by(id=item.id_job_reports)
 
     #Genera el trabajo y lo lanza en segundo plano
     @ItemRoute.POST("/results/report")
     def gen_results_report(self, ecoe) -> fields.Inline(JobResource):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
- 
+
+        if not ReportTemplate.query.filter_by(id_ecoe=ecoe.id).first():
+            raise Conflict(description="La ECOE no tiene plantilla de informe")
+
         _job = current_user.launch_job(
             func=jobs_statistics.generate_reports,
             description="Generación de Notas ECOE = %s" % ecoe.name,
@@ -372,15 +380,16 @@ class EcoeResource(OpenECOEResource):
         #We save the job.id into the database
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
         self.manager.update(item, {"id_job_reports": _job.id})
-        return _job  
-        
+        return _job
+
     @ItemRoute.GET("/results/variables")
     def get_variables(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
-        return get_variables(ecoe.id)
+        with _statistics_errors("las variables de resultados"):
+            return get_variables(ecoe.id)
 
     @ItemRoute.GET("/configuration", rel="chronoSchema")
     def configuration(self, ecoe) -> fields.String():
@@ -415,23 +424,7 @@ class EcoeResource(OpenECOEResource):
     def draft(self, ecoe) -> fields.Inline("self"):
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
 
-        if ecoe.rounds:
-            # If chrono_status fails because the chrono service is unavailable,
-            # allow proceeding to set ECOE to DRAFT. Only block when an active
-            # round is reported by the chrono service.
-            # Tanto la conexión rechazada como el timeout (ChronoTimeout hereda de
-            # ChronoNotFound) se consideran "cronómetro inaccesible" y permiten
-            # continuar; solo bloquea el cronómetro accesible con rondas activas.
-            try:
-                rounds_status = ecoe.chrono_status()
-            except (ChronoNotFound, BackendConflict):
-                rounds_status = None
-
-            if rounds_status:
-                for status in rounds_status.values():
-                    if status in ("RUNNING", "PAUSED"):
-                        raise Conflict(description=f"No se puede poner la ecoe {ecoe.id} en borrador mientras hay un cronometro activo")
-
+        # La comprobación de cronómetro activo vive en before_update_ecoe.
         return self.manager.update(item, {"status": ECOEstatus.DRAFT})
 
     @ItemRoute.POST("/loop", rel="loop")
@@ -541,10 +534,10 @@ class EcoeResource(OpenECOEResource):
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
         
-        name = request.args["name"]
+        name = request.args.get("name")
 
-        if name is None:
-            raise BadRequest
+        if not name or not name.strip():
+            raise BadRequest(description=NOMBRE_ECOE_VACIO)
         
         ecoe = {
             "areas": areas,
@@ -557,6 +550,8 @@ class EcoeResource(OpenECOEResource):
 
         try:
             ECOE.import_ecoe(ecoe, name)
+        except (BadRequest, Conflict):
+            raise
         except KeyError as e:
             raise InternalServerError(description=f"Archivo corrupto. Propiedad {e} no encontrada en el archivo")
         except (SQLAlchemyError, Exception) as e:
@@ -572,6 +567,8 @@ class EcoeResource(OpenECOEResource):
         
         try:
             ECOE.clone_ecoe(ecoe)
+        except (BadRequest, Conflict):
+            raise
         except Exception as e:
             raise InternalServerError(description=str(e))
         
@@ -623,10 +620,17 @@ def before_create_ecoe(sender, item):
     if not item.user:
         item.user = current_user
 
+    # Nombre único en la organización (activas y archivadas)
+    ECOE.check_unique_name(item.name, item.organization.id)
+
 
 # Update ECOE
 @signals.before_update.connect_via(EcoeResource)
 def before_update_ecoe(sender, item, changes):
+    # Solo se valida si cambia el nombre: un PATCH que no lo toca no se bloquea
+    if "name" in changes and changes["name"] != item.name:
+        ECOE.check_unique_name(changes["name"], item.id_organization, exclude_id=item.id)
+
     if "status" in changes.keys():
         if changes["status"] == ECOEstatus.PUBLISHED:
             # Conexión rechazada y timeout (ChronoTimeout) = cronómetro inaccesible:
@@ -636,6 +640,16 @@ def before_update_ecoe(sender, item, changes):
             except ChronoNotFound:
                 pass
         elif changes["status"] in (ECOEstatus.DRAFT, ECOEstatus.ARCHIVED):
+            # Antes de borrar la configuración: con rondas activas no se cambia
+            # de estado (lanza Conflict, 409, sin tocar la ECOE ni el cronómetro).
+            # Limitación asumida: hay una carrera entre esta comprobación y el cambio
+            # de estado (el cronómetro puede arrancar entre ambas llamadas).
+            if item.status == ECOEstatus.PUBLISHED and item.has_active_chrono():
+                if changes["status"] == ECOEstatus.DRAFT:
+                    msg = f"No se puede poner la ecoe {item.id} en borrador mientras hay un cronometro activo"
+                else:
+                    msg = f"No se puede archivar la ecoe {item.id} mientras hay un cronometro activo"
+                raise Conflict(description=msg)
             # Igual: cronómetro inaccesible (rechazo o timeout) no impide pasar a
             # borrador o archivar.
             try:

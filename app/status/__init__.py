@@ -15,7 +15,7 @@
 #      along with openECOE-API.  If not, see <https://www.gnu.org/licenses/>.
 
 from app.model import Organization
-from flask import Blueprint
+from flask import Blueprint, current_app, jsonify
 
 bp = Blueprint('status', __name__)
 #http://127.0.0.1:5000/status para acceder a esta ruta
@@ -25,8 +25,9 @@ def status():
         yo = Organization.query.first()
         if yo is not None:
             return "ok"
-    except Exception as err:
-        for arg in err.args:
-            error = ""
-            error = error + arg
-        return "ko - Error: " + error
+        current_app.logger.error("Fallo al comprobar el estado: no hay ninguna organización")
+    except Exception:
+        current_app.logger.exception("Fallo al comprobar el estado")
+    response = jsonify({"message": "Error al comprobar el estado", "status": 503})
+    response.status_code = 503
+    return response

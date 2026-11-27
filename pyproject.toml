@@ -35,7 +35,7 @@ dependencies = [
     "pyexcel-xlsx (>=0.6,<0.7)",
     "pyexcel-xls (>=0.7,<0.8)",
     "pyexcel-ods (>=0.6,<0.7)",
-    "weasyprint (>=66)",
+    "weasyprint (>=70)",
     # Dependencias de flask_potion (copiada en el repositorio, ver flask_potion/README.md)
     "jsonschema (>=4.23,<5)",
     "rfc3339-validator (>=0.1.4)",
