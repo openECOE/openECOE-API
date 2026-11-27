@@ -22,7 +22,7 @@ from flask import current_app
 from flask_login import current_user
 from flask_potion.exceptions import BackendConflict, PageNotFound
 from sqlalchemy.dialects import mysql
-from werkzeug.exceptions import GatewayTimeout
+from werkzeug.exceptions import Conflict, GatewayTimeout
 from app.model import db
 from app.model.Station import Station
 from app.model.Area import Area
@@ -64,6 +64,9 @@ class ChronoTimeout(ChronoNotFound):
         return dct
 
 
+NOMBRE_ECOE_DUPLICADO = "Ya existe una ECOE con ese nombre en la organización"
+
+
 class ECOEstatus(str, Enum):
     DRAFT = "DRAFT"
     PUBLISHED = "PUBLISHED"
@@ -96,6 +99,28 @@ class ECOE(db.Model):
     report_templates = db.relationship("ReportTemplate", backref="ecoe")
     job_reports = db.relationship("Job", foreign_keys=[id_job_reports])
     job_csv = db.relationship("Job",foreign_keys=[id_job_csv])
+
+    @staticmethod
+    def name_exists(name, id_organization, exclude_id=None) -> bool:
+        """¿Hay otra ECOE (activa o archivada) con ese nombre en la organización?
+
+        Ignora mayúsculas y espacios en los extremos. ``exclude_id`` deja fuera la propia ECOE.
+        """
+        normalized = (name or "").strip().lower()
+        query = ECOE.query.filter(
+            ECOE.id_organization == id_organization,
+            db.func.lower(db.func.trim(ECOE.name)) == normalized,
+        )
+        if exclude_id is not None:
+            query = query.filter(ECOE.id != exclude_id)
+        with db.session.no_autoflush:
+            return query.first() is not None
+
+    @staticmethod
+    def check_unique_name(name, id_organization, exclude_id=None):
+        """Lanza 409 si el nombre ya existe en la organización."""
+        if ECOE.name_exists(name, id_organization, exclude_id):
+            raise Conflict(description=NOMBRE_ECOE_DUPLICADO)
 
     @property
     def configuration(self):
@@ -460,6 +485,7 @@ class ECOE(db.Model):
 
     @staticmethod
     def import_ecoe(ecoe, name):
+        ECOE.check_unique_name(name, current_user.id_organization)
         try:
             imported_ecoe = ECOE(name = name, id_organization = current_user.id_organization, id_coordinator = current_user.id)
             db.session.add(imported_ecoe)
@@ -494,7 +520,7 @@ class ECOE(db.Model):
             suffix = " Copia"
 
             clonned_ecoe_name = ecoe_to_clone.name
-            while any(clonned_ecoe_name == ecoe.name for ecoe in ecoes):
+            while any(clonned_ecoe_name.strip().lower() == (ecoe.name or "").strip().lower() for ecoe in ecoes):
                 clonned_ecoe_name = clonned_ecoe_name + suffix 
 
             ECOE.import_ecoe(ecoe_to_clone.export(), clonned_ecoe_name)
