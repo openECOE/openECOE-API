@@ -38,7 +38,8 @@ import os
 from flask import send_file, current_app, request
 from app.statistics import  resultados_evaluativo_ecoe, get_results_for_area, get_items_score, get_questions_data, get_students_planners
 from app.statistics.variables import get_variables
-from app.statistics.import_planners import get_student_rows_number, get_shift_rows_number, get_round_rows_number, get_assigned_planners_rows_number, set_student_in_planner, add_planner, bulk_import_planners
+from app.statistics.export_planners import planners_to_xlsx
+from app.statistics.import_planners import PlannerImportError, bulk_import_planners, read_planners_file, validate_planner_rows
 import io
 import logging
 import re
@@ -575,91 +576,45 @@ class EcoeResource(OpenECOEResource):
 
     @ItemRoute.GET("/planners/export")
     def export_planners(self, ecoe):
-        object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
-            raise Forbidden
+        self._require_manage(ecoe)
 
-        file_path = os.path.join(os.path.dirname(current_app.instance_path), current_app.config.get("DEFAULT_ARCHIVE_ROUTE"))
-        file_name = f"PlanificadorAlumnos_ecoe_{ecoe.id}.xlsx"
-        
-        planners_df = get_students_planners(ecoe.id)
-
-        planners_df.to_excel(file_path+"/"+file_name)
-
-        with open(file_path + "/" + file_name, mode='rb') as file: # b is important -> binary
-            fileContent = file.read(-1)
-
-        os.remove(os.path.join(file_path, file_name))
-
-        fichero_temporal=tempfile.TemporaryFile()
-        
-        fichero_temporal.write(fileContent)
-        fichero_temporal.seek(0)
-
-        return send_file(fichero_temporal,
-                         download_name=file_name,
+        return send_file(planners_to_xlsx(ecoe.id),
+                         download_name=f"PlanificadorAlumnos_ecoe_{ecoe.id}.xlsx",
                          as_attachment=True)
+
     # Importing XLSX file data in order to add planners to DB
     @ItemRoute.POST("/planners/import")
     def import_planners(self, ecoe):
-        object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
-            raise Forbidden("No tienes permisos para gestionar este elemento.")
+        self._require_manage(ecoe)
+
+        max_bytes = current_app.config.get("IMPORT_MAX_BYTES", 5 * 1024 * 1024)
+        # Se rechaza antes de leer el cuerpo (el margen cubre la cabecera multipart).
+        if request.content_length is not None and request.content_length > max_bytes + 1024 * 1024:
+            return {"message": "El archivo supera el tamaño máximo permitido (%d MB)" % max(1, max_bytes // (1024 * 1024))}, 400
 
         file = request.files.get("file")
         if not file:
-            request.files['file']
-            if not file:
-                raise BadRequest(description = "No se ha recibido archivo")
-        import pandas as pd    
+            return {"message": "No se ha recibido archivo"}, 400
+
+        if not (file.filename or "").lower().endswith(".xlsx"):
+            return {"message": "El archivo debe tener extensión .xlsx"}, 400
+        content = file.stream.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            return {"message": "El archivo supera el tamaño máximo permitido (%d MB)" % max(1, max_bytes // (1024 * 1024))}, 400
+
         try:
-            df = pd.read_excel(file, engine="openpyxl")
-            required_columns = {"dni", "shift_code", "round_code", "id_planner", "planner_order"}
-            if not required_columns.issubset(df.columns):
-                missing_cols = required_columns - set(df.columns)
-                raise BadRequest(f"Columnas requeridas faltantes: {', '.join(missing_cols)}")
-        except Exception as e:
-            raise BadRequest(f"Error al leer el archivo Excel: {e}")
-    
-        planners_to_import = []
-        errors = []
-        n_rows_students=0
-        n_rows_shift=0
-        n_rows_round=0
-        n_assigned_planner=0
+            df = read_planners_file(content)
+            rows = validate_planner_rows(df, ecoe.id)
+            imported = bulk_import_planners(ecoe.id, rows)
+        except PlannerImportError as e:
+            return {"message": e.message, "errors": e.errors}, 400
 
-        for index, row in df.iterrows():
-            try:
-                xlsx_data={
-                    "shift_code": row["shift_code"],
-                    "time_start": row["time_start"], # Idealmente, aquí se valida y convierte el formato de hora
-                    "round_code": row["round_code"],
-                    "name": row["name"],
-                    "surnames": row["surnames"],
-                    "dni": str(row["dni"]), # Convertimos a string para asegurar consistencia
-                    "id_planner": int(row["id_planner"]), # Validamos que sea un entero
-                    "planner_order": int(row["planner_order"]) # Validamos que sea un entero
-                }
+        return {"imported": imported}, 200
 
-                if not all([xlsx_data["name"], xlsx_data["shift_code"], xlsx_data["round_code"], xlsx_data["id_planner"], xlsx_data["planner_order"]]):
-                    raise ValueError("Las columnas 'name', 'surnames' y 'dni' no pueden estar vacías.")
+    def _require_manage(self, ecoe):
+        if self.manager.get_permissions_for_item(ecoe).get("manage") is not True:
+            raise Forbidden("No tienes permisos para gestionar este elemento.")
 
-                n_rows_students=get_student_rows_number (xlsx_data["dni"],ecoe.id)
-                n_rows_shift=get_shift_rows_number (xlsx_data["shift_code"], ecoe.id)
-                n_rows_round=get_round_rows_number (xlsx_data["round_code"], ecoe.id)
-
-                n_assigned_planner=get_assigned_planners_rows_number(xlsx_data["id_planner"], xlsx_data["planner_order"], ecoe.id)
-
-                if n_rows_students>0 and n_rows_shift>0 and n_rows_round>0 and n_assigned_planner==0:
-                    planners_to_import.append(xlsx_data)
-            except (KeyError, ValueError, TypeError) as e: # Agregamos el error a una lista para informar al usuario al final
-                errors.append(f"Error en la fila {index + 2}: {e}") # +2 porque la indexación es 0 y la fila 1 es la cabecera
-
-        bulk_import_planners(ecoe, planners_to_import)
-
-        return "OK", 200
-       
-    
 # Add permissions to manage to creator
 @signals.before_create.connect_via(EcoeResource)
 def before_create_ecoe(sender, item):

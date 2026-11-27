@@ -57,6 +57,9 @@ La plantilla Jinja se ejecuta en un entorno aislado (sandbox) con autoescape de 
 * OPENECOE_CHRONO_URL: URL interna del cronómetro (por defecto, `http://localhost:5001`)
 * OPENECOE_CHRONO_TIMEOUT: Segundos máximos de espera de lectura en las llamadas de la API al cronómetro (por defecto, 10; la conexión espera 3). Si se supera, la API responde 504 «El cronómetro no responde». Si el cronómetro no responde a tiempo, las operaciones sobre el cronómetro devuelven 504, pero publicar, pasar a borrador y archivar una ECOE siguen siendo posibles (se considera cronómetro inaccesible) para poder reiniciarlo
 * OPENECOE_ARCHIVE_DIR: Directorio de los ficheros que generan los trabajos (exportaciones, informes). Por defecto, `archive` junto al código; en la imagen, `/tmp/openecoe-archive`
+* OPENECOE_IMPORT_MAX_BYTES: Tamaño máximo, en bytes, de los Excel de importación (planificadores). Por defecto, 5 MB (5242880); si se supera, la API responde 400
+* OPENECOE_IMPORT_MAX_UNCOMPRESSED_BYTES: Tamaño máximo, en bytes, del contenido descomprimido de un Excel de importación (por defecto, 50 MB). Protege frente a ficheros que se expanden mucho al abrirse; si se supera, la API responde 400
+* OPENECOE_IMPORT_MAX_ROWS: Número máximo de filas de un Excel de importación (por defecto, 20000); si se supera, la API responde 400
 * OPENECOE_REPORT_ALLOWED_HOSTS: Lista, separada por comas, de hosts `https` desde los que una plantilla de informe puede cargar recursos (por ejemplo, un logo corporativo). Vacía por defecto
 * WEB_CONCURRENCY, GUNICORN_THREADS: Procesos e hilos por proceso de gunicorn (por defecto, 2 procesos por núcleo y 4 hilos)
 * BCRYPT_LOG_ROUNDS: Número de rondas de encriptación de la contraseña
