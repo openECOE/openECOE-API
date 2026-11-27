@@ -36,6 +36,9 @@ def get_question_statistics(ecoe_df: pd.DataFrame) -> pd.DataFrame:
         print('All required columns are not present')
         return
 
+    if ecoe_df.empty:
+        return pd.DataFrame(columns=['question_id', 'station_id', 'station_name', 'question_schema', 'rate'])
+
     n_students = ecoe_df['student_id'].nunique()
     results_df = ecoe_df.groupby(['question_id', 'station_id', 'station_name', 'question_schema']).apply(
         lambda gpd: pd.Series({

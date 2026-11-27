@@ -17,10 +17,10 @@ from enum import Enum
 
 from flask_login import current_user
 from flask_potion import fields, signals
-from flask_potion.exceptions import BackendConflict, ItemNotFound
+from flask_potion.exceptions import BackendConflict, ItemNotFound, PotionException
 from flask_potion.instances import Instances
 from flask_potion.routes import ItemRoute, Relation, Route
-from werkzeug.exceptions import Forbidden, NotFound, Conflict, InternalServerError, BadRequest
+from werkzeug.exceptions import Forbidden, NotFound, Conflict, InternalServerError, BadRequest, HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import export
@@ -29,18 +29,35 @@ from app.api.jobs import JobResource
 from app.api.user import RoleType
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
+from app.model.Area import Area
 from app.model.ECOE import ECOE, ChronoNotFound, ECOEstatus
+from app.model.Job import Job
+from app.model.ReportTemplate import ReportTemplate
 from app.model.User import PermissionType
 import os
 from flask import send_file, current_app, request
 from app.statistics import  resultados_evaluativo_ecoe, get_results_for_area, get_items_score, get_questions_data, get_students_planners
 from app.statistics.variables import get_variables
 from app.statistics.import_planners import get_student_rows_number, get_shift_rows_number, get_round_rows_number, get_assigned_planners_rows_number, set_student_in_planner, add_planner, bulk_import_planners
-import tempfile
+import io
 import logging
+import tempfile
+from contextlib import contextmanager
 
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _statistics_errors(what):
+    """Los errores inesperados de estadística salen como HTTP 500 con JSON {message, status} y se registran con traza."""
+    try:
+        yield
+    except (HTTPException, PotionException):
+        raise
+    except Exception:
+        logger.exception("Error al calcular %s", what)
+        raise InternalServerError(description="Error al calcular %s" % what)
 
 class Location(int, Enum):
     ARCHIVE_ONLY = 1
@@ -258,11 +275,7 @@ class EcoeResource(OpenECOEResource):
 
         
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
-        job = current_user.jobs.filter_by(
-            id=item.id_job_csv
-        )
-
-        return job
+        return Job.query.filter_by(id=item.id_job_csv)
 
     @ItemRoute.POST("/csv")
     def gen_csv_asinc_ecoe(self, ecoe) -> fields.Inline(JobResource):
@@ -285,8 +298,9 @@ class EcoeResource(OpenECOEResource):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
-        return resultados_evaluativo_ecoe(ecoe=str(ecoe.id))
- 
+        with _statistics_errors("los resultados de la ECOE"):
+            return resultados_evaluativo_ecoe(ecoe=str(ecoe.id))
+
     @ItemRoute.GET("/results-csv", rel='results_csv')
     def send_evaluativo_ecoe_en_csv(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
@@ -294,53 +308,44 @@ class EcoeResource(OpenECOEResource):
             raise Forbidden
 
         file_path = os.path.join(os.path.dirname(current_app.instance_path), current_app.config.get("DEFAULT_ARCHIVE_ROUTE"))
-        file_name = resultados_evaluativo_ecoe(ecoe=str(ecoe.id),datatype="csv")
+        with _statistics_errors("el CSV de resultados"):
+            file_name = resultados_evaluativo_ecoe(ecoe=str(ecoe.id), datatype="csv")
+            full_path = os.path.join(file_path, file_name)
+            with open(full_path, mode='rb') as file:  # b is important -> binary
+                file_content = file.read()
+            os.remove(full_path)
 
-        with open(file_path + "/" + file_name, mode='rb') as file: # b is important -> binary
-            fileContent = file.read(-1)
-
-        os.remove(os.path.join(file_path, file_name))
-         
-        ficherotemporal=tempfile.TemporaryFile()
-        
-        ficherotemporal.write(fileContent)
-        
-        ficherotemporal.seek(0)
-        
-        return send_file(ficherotemporal,
+        return send_file(io.BytesIO(file_content),
                          download_name=file_name,
                          as_attachment=True)
-        
+
     @ItemRoute.GET("/results-area", rel='results_by_area')
     def send_results_for_area(self, ecoe):
-        try:
-            object_permissions = self.manager.get_permissions_for_item(ecoe)
-            if "manage" in object_permissions and object_permissions["manage"] is not True:
-                raise Forbidden
-                
-            from collections import defaultdict
-            id_area = request.args['area']
-            id_ecoe = str(ecoe.id)
-            dataFrame = get_results_for_area(id_area, id_ecoe)  
-            
-            dd = defaultdict(list)
-            cadena = dataFrame.to_dict('records',into=dd)
-            return cadena
-        except AttributeError as err:
-            error = "Error de atributo (Resultados por Área)"
-            for arg in err.args:
-                error = error + arg
-            return "ko - Error: " + error
+        object_permissions = self.manager.get_permissions_for_item(ecoe)
+        if "manage" in object_permissions and object_permissions["manage"] is not True:
+            raise Forbidden
+
+        id_area = request.args.get('area')
+        if id_area is None or not id_area.isdigit():
+            raise BadRequest(description="Falta el parámetro «area» o no es un identificador de área válido")
+        if not Area.query.filter_by(id=int(id_area), id_ecoe=ecoe.id).first():
+            raise NotFound(description="El área no existe en esta ECOE")
+
+        with _statistics_errors("los resultados por área"):
+            data_frame = get_results_for_area(id_area, str(ecoe.id))
+            # Un área sin preguntas devuelve un DataFrame vacío: lista vacía
+            return data_frame.to_dict('records') if not data_frame.empty else []
 
     @ItemRoute.GET("/results/item-score", rel='items_score_by_ecoe')
     def send_items_score(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
-        
-        questions_df = get_questions_data(ecoe.id)
-        statistics_df = get_items_score(questions_df)
-        return statistics_df.to_dict('records')
+
+        with _statistics_errors("la puntuación por ítem"):
+            questions_df = get_questions_data(ecoe.id)
+            statistics_df = get_items_score(questions_df)
+            return statistics_df.to_dict('records')
 
     @ItemRoute.GET("/results/report")
     def get_results_report(self, ecoe) -> fields.List(fields.Inline(JobResource)):
@@ -349,11 +354,9 @@ class EcoeResource(OpenECOEResource):
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
 
+        # Trabajo vigente de la ECOE, lo lanzara el usuario que lo lanzara
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
-        job = current_user.jobs.filter_by(
-            id=item.id_job_reports
-        )
-        return job
+        return Job.query.filter_by(id=item.id_job_reports)
 
     #Genera el trabajo y lo lanza en segundo plano
     @ItemRoute.POST("/results/report")
@@ -362,7 +365,10 @@ class EcoeResource(OpenECOEResource):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
- 
+
+        if not ReportTemplate.query.filter_by(id_ecoe=ecoe.id).first():
+            raise Conflict(description="La ECOE no tiene plantilla de informe")
+
         _job = current_user.launch_job(
             func=jobs_statistics.generate_reports,
             description="Generación de Notas ECOE = %s" % ecoe.name,
@@ -371,15 +377,16 @@ class EcoeResource(OpenECOEResource):
         #We save the job.id into the database
         item = self.manager.read(ecoe.id, source=Location.INSTANCES_ONLY)
         self.manager.update(item, {"id_job_reports": _job.id})
-        return _job  
-        
+        return _job
+
     @ItemRoute.GET("/results/variables")
     def get_variables(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
         if "manage" in object_permissions and object_permissions["manage"] is not True:
             raise Forbidden
 
-        return get_variables(ecoe.id)
+        with _statistics_errors("las variables de resultados"):
+            return get_variables(ecoe.id)
 
     @ItemRoute.GET("/configuration", rel="chronoSchema")
     def configuration(self, ecoe) -> fields.String():
