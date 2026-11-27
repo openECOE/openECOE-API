@@ -72,6 +72,8 @@ class BaseConfig:
     DEFAULT_EXPORT_FILE_TYPE = "csv"
     # Directorio de los ficheros que generan los trabajos (exportaciones, informes). Relativo al código o absoluto.
     DEFAULT_ARCHIVE_ROUTE = os.environ.get("OPENECOE_ARCHIVE_DIR", "archive")
+    # Tamaño máximo (bytes) de los Excel de importación, por ejemplo planificadores (por defecto, 5 MB).
+    IMPORT_MAX_BYTES = int(os.environ.get("OPENECOE_IMPORT_MAX_BYTES", str(5 * 1024 * 1024)))
     DEFAULT_TEMPLATE_ROUTE = "template"
     # Cronómetro: en la misma máquina o contenedor (one-for-all) o en otro (OPENECOE_CHRONO_URL).
     CHRONO_ROUTE = os.environ.get("OPENECOE_CHRONO_URL", "http://localhost:5001")

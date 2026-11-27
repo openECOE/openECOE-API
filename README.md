@@ -51,6 +51,7 @@ juntos con nginx delante.
 * OPENECOE_CHRONO_URL: URL interna del cronómetro (por defecto, `http://localhost:5001`)
 * OPENECOE_CHRONO_TIMEOUT: Segundos máximos de espera de lectura en las llamadas de la API al cronómetro (por defecto, 10; la conexión espera 3). Si se supera, la API responde 504 «El cronómetro no responde». Si el cronómetro no responde a tiempo, las operaciones sobre el cronómetro devuelven 504, pero publicar, pasar a borrador y archivar una ECOE siguen siendo posibles (se considera cronómetro inaccesible) para poder reiniciarlo
 * OPENECOE_ARCHIVE_DIR: Directorio de los ficheros que generan los trabajos (exportaciones, informes). Por defecto, `archive` junto al código; en la imagen, `/tmp/openecoe-archive`
+* OPENECOE_IMPORT_MAX_BYTES: Tamaño máximo, en bytes, de los Excel de importación (planificadores). Por defecto, 5 MB (5242880); si se supera, la API responde 400
 * WEB_CONCURRENCY, GUNICORN_THREADS: Procesos e hilos por proceso de gunicorn (por defecto, 2 procesos por núcleo y 4 hilos)
 * BCRYPT_LOG_ROUNDS: Número de rondas de encriptación de la contraseña
 * DEBUG: Si se activa, se mostrarán los errores en la consola
