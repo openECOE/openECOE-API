@@ -143,7 +143,7 @@ def test_archivar_con_ronda_activa_no_aparece_en_archivadas(
 
     resp = app.test_client().get("/backend/api/v1/ecoes/archive")
     assert resp.status_code == 200
-    assert ecoe_id not in [e["$id"] if "$id" in e else e.get("id") for e in resp.get_json()]
+    assert ecoe_id not in [e["$id"] for e in resp.get_json()]
 
 
 def test_restaurar_y_archivar_desde_borrador_no_se_bloquean(
@@ -159,3 +159,26 @@ def test_restaurar_y_archivar_desde_borrador_no_se_bloquean(
     resp = _llamar(app, "archive", ecoe_id)
     assert resp.status_code == 204, resp.get_data(as_text=True)
     assert _leer(ecoe_id)[0] == "ARCHIVED"
+
+
+@pytest.mark.parametrize("cuerpo", ["esto no es json", "[\"RUNNING\"]"], ids=["no_json", "lista"])
+def test_respuesta_no_valida_del_cronometro_permite_borrador(
+    app, test_with_admin_user, monkeypatch, cuerpo
+):
+    class Respuesta:
+        status_code = 200
+        text = cuerpo
+
+        def json(self):
+            import json
+
+            return json.loads(cuerpo)
+
+    monkeypatch.setattr(requests, "get", lambda *a, **k: Respuesta())
+    monkeypatch.setattr(requests, "delete", lambda *a, **k: (_ for _ in ()).throw(requests.exceptions.ConnectionError()))
+    ecoe_id = _ecoe("PUBLISHED")
+
+    resp = _llamar(app, "draft", ecoe_id)
+
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    assert _leer(ecoe_id)[0] == "DRAFT"

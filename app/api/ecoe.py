@@ -671,6 +671,8 @@ def before_update_ecoe(sender, item, changes):
         elif changes["status"] in (ECOEstatus.DRAFT, ECOEstatus.ARCHIVED):
             # Antes de borrar la configuración: con rondas activas no se cambia
             # de estado (lanza Conflict, 409, sin tocar la ECOE ni el cronómetro).
+            # Limitación asumida: hay una carrera entre esta comprobación y el cambio
+            # de estado (el cronómetro puede arrancar entre ambas llamadas).
             if item.status == ECOEstatus.PUBLISHED and item.has_active_chrono():
                 if changes["status"] == ECOEstatus.DRAFT:
                     msg = f"No se puede poner la ecoe {item.id} en borrador mientras hay un cronometro activo"
