@@ -1,4 +1,33 @@
-# Configuración del entorno
+# Guía de contribución
+
+Gracias por querer contribuir a openECOE-API. Este documento explica el flujo de trabajo y, a continuación, cómo preparar el entorno.
+
+## Flujo de trabajo
+
+1. Si el cambio es grande, **abre antes una issue** para comentarlo.
+2. Haz un **fork** del repositorio y crea tu rama **desde `main`** (`git checkout -b feature/mi-cambio main`).
+3. Escribe el cambio con sus **tests** (`poetry run pytest tests`) y comprueba el lint (ver [Tests y lint en local](#tests-y-lint-en-local)).
+4. Abre un **PR contra `main`**. **Un PR por funcionalidad y por repo**; si el cambio toca también `openECOE-WebUI-ng` o `docker`,
+   abre un PR en cada uno y enlaza el del otro repo.
+5. **No incluyas secretos ni credenciales**: la configuración va por variables de entorno (`make env` crea tu `.env`; ver [Montar Bases de Datos](#montar-bases-de-datos)).
+6. Rellena la plantilla del PR. La CI (flake8 y pytest) debe estar en verde.
+
+> **Transición:** hasta que `master` pase a llamarse `main`, abre los PR contra `develop`.
+
+Las versiones y las imágenes se publican por tags; ver [RELEASING.md](RELEASING.md).
+
+## Tests y lint en local
+
+```bash
+poetry install --with dev
+poetry run flake8 . --count --select=E9,F63,F7,F82 --ignore=F821 --show-source --statistics
+poetry run pytest tests
+```
+
+Los tests necesitan MySQL y Redis (ver [Montar Bases de Datos](#montar-bases-de-datos)). `TestConfig` añade `_test` al nombre de la
+base de `SQLALCHEMY_DATABASE_URI`, así que crea esa base de datos de pruebas. La imagen se construye con `docker build -t openecoe/api:dev .`.
+
+## Configuración del entorno
 
 ## Requisitos
 - [Visual Studio Code](https://code.visualstudio.com/)
@@ -28,6 +57,18 @@ poetry install --with dev
 El proyecto requiere dos bases de datos, una de MySql y Redis. Para utilizarlas se va a lanzar estas dos en sus respectivos contenedores.
 
 Para esto, se hace uso de la herramienta Docker Compose con el archivo [docker-compose.yml](./docker-compose.yml).
+
+Antes hay que definir las contraseñas y claves en un `.env` en la raíz (los ficheros compose no traen valores):
+
+```bash
+make env                    # crea .env con valores aleatorios; si ya existe, no lo toca
+# o bien: cp .env.example .env  y sustituir cada "cambiar-esto" por un valor propio
+```
+
+> No uses nunca un valor de ejemplo ni subas el `.env` al repositorio. `OPENECOE_DB_PASSWORD` y `MYSQL_PASSWORD` deben coincidir.
+> Quien desplegó con el ejemplo anterior debe cambiar la contraseña del administrador, `OPENECOE_SECRET` y las contraseñas de MySQL.
+> `make env` también genera `environments/dev.env` y `environments/test.env` (ignorados por git), que usa VS Code para depurar.
+> El devcontainer también lee ese `.env`: ejecuta `make env` antes de abrirlo.
 
 Desde fuera del contenedor abrir una terminal y ejecutar el comando desde la ruta base del proyecto
 
