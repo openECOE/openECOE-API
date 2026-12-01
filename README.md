@@ -61,6 +61,7 @@ La plantilla Jinja se ejecuta en un entorno aislado (sandbox) con autoescape de 
 * OPENECOE_IMPORT_MAX_UNCOMPRESSED_BYTES: Tamaño máximo, en bytes, del contenido descomprimido de un Excel de importación (por defecto, 50 MB). Protege frente a ficheros que se expanden mucho al abrirse; si se supera, la API responde 400
 * OPENECOE_IMPORT_MAX_ROWS: Número máximo de filas de un Excel de importación (por defecto, 20000); si se supera, la API responde 400
 * OPENECOE_REPORT_ALLOWED_HOSTS: Lista, separada por comas, de hosts `https` desde los que una plantilla de informe puede cargar recursos (por ejemplo, un logo corporativo). Vacía por defecto
+* OPENECOE_CHRONO_DIR: Directorio donde el cronómetro guarda su estado (configuración de cada ECOE y estado de rondas y cronómetros) para recuperarlo al arrancar. Por defecto, `/tmp`; para no perderlo al reiniciar, tiene que ser persistente (por ejemplo, un EFS)
 * WEB_CONCURRENCY, GUNICORN_THREADS: Procesos e hilos por proceso de gunicorn (por defecto, 2 procesos por núcleo y 4 hilos)
 * BCRYPT_LOG_ROUNDS: Número de rondas de encriptación de la contraseña
 * DEBUG: Si se activa, se mostrarán los errores en la consola
