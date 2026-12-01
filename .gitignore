@@ -197,6 +197,8 @@ ENV/
 env.bak/
 venv.bak/
 *.env
+.env.*
+!.env.example
 !prod.template.env
 
 # Spyder project settings
