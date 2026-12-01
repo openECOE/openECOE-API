@@ -29,6 +29,18 @@ El proyecto requiere dos bases de datos, una de MySql y Redis. Para utilizarlas 
 
 Para esto, se hace uso de la herramienta Docker Compose con el archivo [docker-compose.yml](./docker-compose.yml).
 
+Antes hay que definir las contraseñas y claves en un `.env` en la raíz (los ficheros compose no traen valores):
+
+```bash
+make env                    # crea .env con valores aleatorios; si ya existe, no lo toca
+# o bien: cp .env.example .env  y sustituir cada "cambiar-esto" por un valor propio
+```
+
+> No uses nunca un valor de ejemplo ni subas el `.env` al repositorio. `OPENECOE_DB_PASSWORD` y `MYSQL_PASSWORD` deben coincidir.
+> Quien desplegó con el ejemplo anterior debe cambiar la contraseña del administrador, `OPENECOE_SECRET` y las contraseñas de MySQL.
+> `make env` también genera `environments/dev.env` y `environments/test.env` (ignorados por git), que usa VS Code para depurar.
+> El devcontainer también lee ese `.env`: ejecuta `make env` antes de abrirlo.
+
 Desde fuera del contenedor abrir una terminal y ejecutar el comando desde la ruta base del proyecto
 
 ```bash
