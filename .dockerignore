@@ -14,6 +14,5 @@ tests
 Vagrantfile
 docker-compose.yml
 package-lock.json
-*.env
-!environments/*.env
+**/*.env
 .env
