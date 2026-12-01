@@ -190,14 +190,13 @@ celerybeat-schedule
 .env
 .venv
 env/
-environments/
+environments/*
+!environments/*.env.example
 venv/
 ENV/
 env.bak/
 venv.bak/
 *.env
-!dev.env
-!test.env
 !prod.template.env
 
 # Spyder project settings

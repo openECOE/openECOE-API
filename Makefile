@@ -9,6 +9,13 @@ env:
 	    *=cambiar-esto) echo "$${l%%=*}=$$(openssl rand -hex 24)";; \
 	    *) echo "$$l";; esac; done < .env.example > .env; \
 	  chmod 600 .env; echo ".env creado con valores aleatorios"; fi
+	@# environments/dev.env y test.env (VS Code) desde sus .example, con la misma contraseña de BD que .env
+	@for f in dev test; do \
+	  if [ -e environments/$$f.env ]; then echo "environments/$$f.env ya existe: no se modifica"; else \
+	    pw=$$(sed -n 's/^OPENECOE_DB_PASSWORD=//p' .env); \
+	    sed "s/^OPENECOE_DB_PASSWORD = .*/OPENECOE_DB_PASSWORD = $$pw/" environments/$$f.env.example > environments/$$f.env; \
+	    chmod 600 environments/$$f.env; echo "environments/$$f.env creado"; fi; \
+	done
 build:
 	docker compose up --build -d --remove-orphans
 up:

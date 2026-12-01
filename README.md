@@ -35,6 +35,7 @@ Los ficheros `docker-compose.yml` y `.docker/docker-compose.*.yml` no traen cont
 
 * `make env` crea `.env` desde [.env.example](.env.example) con valores aleatorios (si `.env` ya existe, no lo toca), o bien
   `cp .env.example .env` y sustituye cada `cambiar-esto` por un valor propio.
+* `make env` también genera `environments/dev.env` y `environments/test.env` (desde sus `.example`) para depurar con VS Code, con la misma contraseña de base de datos.
 * `OPENECOE_DB_PASSWORD` y `MYSQL_PASSWORD` deben ser la misma contraseña.
 * **No uses nunca un valor de ejemplo** y no subas el `.env` al repositorio (ya está en `.gitignore`).
 * Si ya desplegaste con el ejemplo anterior, el administrador inicial tiene la contraseña de ejemplo y la clave de sesión y las contraseñas de
