@@ -1,3 +1,14 @@
+.PHONY: env
+# Crea .env desde .env.example con valores aleatorios; si ya existe, no lo toca.
+# OPENECOE_DB_PASSWORD y MYSQL_PASSWORD reciben el mismo valor.
+env:
+	@if [ -e .env ]; then echo ".env ya existe: no se modifica"; else \
+	  db=$$(openssl rand -hex 24); \
+	  while IFS= read -r l; do case "$$l" in \
+	    OPENECOE_DB_PASSWORD=cambiar-esto|MYSQL_PASSWORD=cambiar-esto) echo "$${l%%=*}=$$db";; \
+	    *=cambiar-esto) echo "$${l%%=*}=$$(openssl rand -hex 24)";; \
+	    *) echo "$$l";; esac; done < .env.example > .env; \
+	  chmod 600 .env; echo ".env creado con valores aleatorios"; fi
 build:
 	docker compose up --build -d --remove-orphans
 up:
@@ -6,11 +17,11 @@ down:
 	docker compose down
 show_logs:
 	docker compose logs
-db:
-	docker compose -p openecoe-persistence -f .docker/docker-compose.persistence.yml up --build -d --remove-orphans 
+db: env
+	docker compose --env-file .env -p openecoe-persistence -f .docker/docker-compose.persistence.yml up --build -d --remove-orphans 
 db_down:
 	docker compose -p openecoe-persistence -f .docker/docker-compose.persistence.yml down 
-prod:
-	docker compose -p openecoe-prod -f .docker/docker-compose.prod.yml up --build -d --remove-orphans 
+prod: env
+	docker compose --env-file .env -p openecoe-prod -f .docker/docker-compose.prod.yml up --build -d --remove-orphans 
 prod_down:
 	docker compose -p openecoe-prod -f .docker/docker-compose.prod.yml down 
