@@ -1,4 +1,33 @@
-# Configuración del entorno
+# Guía de contribución
+
+Gracias por querer contribuir a openECOE-API. Este documento explica el flujo de trabajo y, a continuación, cómo preparar el entorno.
+
+## Flujo de trabajo
+
+1. Si el cambio es grande, **abre antes una issue** para comentarlo.
+2. Haz un **fork** del repositorio y crea tu rama **desde `main`** (`git checkout -b feature/mi-cambio main`).
+3. Escribe el cambio con sus **tests** (`poetry run pytest tests`) y comprueba el lint (ver [Tests y lint en local](#tests-y-lint-en-local)).
+4. Abre un **PR contra `main`**. **Un PR por funcionalidad y por repo**; si el cambio toca también `openECOE-WebUI-ng` o `docker`,
+   abre un PR en cada uno y enlaza el del otro repo.
+5. **No incluyas secretos ni credenciales**: la configuración va por variables de entorno (ver `.env.example` y el `README.md`).
+6. Rellena la plantilla del PR. La CI (flake8 y pytest) debe estar en verde.
+
+> **Transición:** hasta que `master` pase a llamarse `main`, abre los PR contra `develop`.
+
+Las versiones y las imágenes se publican por tags; ver [RELEASING.md](RELEASING.md).
+
+## Tests y lint en local
+
+```bash
+poetry install --with dev
+poetry run flake8 . --count --select=E9,F63,F7,F82 --ignore=F821 --show-source --statistics
+poetry run pytest tests
+```
+
+Los tests necesitan MySQL y Redis (ver [Montar Bases de Datos](#montar-bases-de-datos)). `TestConfig` añade `_test` al nombre de la
+base de `SQLALCHEMY_DATABASE_URI`, así que crea esa base de datos de pruebas. La imagen se construye con `docker build -t openecoe/api:dev .`.
+
+## Configuración del entorno
 
 ## Requisitos
 - [Visual Studio Code](https://code.visualstudio.com/)
