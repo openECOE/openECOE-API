@@ -19,10 +19,34 @@ from app.jobs import rq
 from flask import current_app
 import os
 import pandas as pd
+from sqlalchemy import text
 from app.model import db
 import json
 import datetime
+import logging
+from app.jobs.report_security import report_url_fetcher, template_environment
 from app.statistics.export_ecoe import get_ecoe_data
+
+log = logging.getLogger(__name__)
+
+
+def _fail_job(what: str):
+    """Registra la traza y termina el trabajo actual como finalizado con error (`complete=true`, `file=null`).
+
+    El modelo `Job` no tiene campo de error: un trabajo terminado sin fichero es un trabajo fallido, y no se deja
+    `complete=false` para siempre ni se reintenta un fallo que se repetiría igual. Un fallo, también transitorio, ya no se
+    reintenta con rq (decisión asumida).
+    """
+    log.exception("Error en el trabajo: %s", what)
+    db.session.rollback()
+    rq.finish_job(file=None)
+
+
+def _remove_partial(path):
+    """Borra un fichero a medio escribir si el trabajo falla."""
+    if path and os.path.exists(path):
+        os.remove(path)
+
 
 @rq.job(timeout=300)
 def export_csv(identidad, ecoe="", organization=""):
@@ -36,13 +60,13 @@ def export_csv(identidad, ecoe="", organization=""):
         cadena_parametros = ""
         if organization != "":
             cadena_parametros = "_org_" + organization
-            df_organization = pd.read_sql_query("SELECT * FROM organization WHERE id = " + organization, conexion)
+            df_organization = pd.read_sql_query(text("SELECT * FROM organization WHERE id = :id"), conexion, params={"id": int(organization)})
         else:
             df_organization = pd.read_sql_table("organization", conexion)
         #df_ecoe = pd.read_sql("SELECT * FROM shift", ecoe)
         if ecoe != "":
             cadena_parametros = "_ecoe_" + ecoe
-            df_ecoe_original = pd.read_sql("SELECT id, name, id_organization, id_coordinator, status FROM ecoe WHERE id = " + ecoe, conexion)
+            df_ecoe_original = pd.read_sql(text("SELECT id, name, id_organization, id_coordinator, status FROM ecoe WHERE id = :id"), conexion, params={"id": int(ecoe)})
         else:
             df_ecoe_original = pd.read_sql_table("ecoe", conexion)
         rq.set_task_progress(1)
@@ -168,11 +192,9 @@ def export_csv(identidad, ecoe="", organization=""):
         rq.finish_job(file="%s" % filenamezip)
         return filenamezip
         
-    except Exception as err:
-        for arg in err.args:
-            error = ""
-            error = error + arg
-        return "ko - Error: " + error
+    except Exception:
+        _remove_partial(locals().get("absolutefilepath"))
+        _fail_job("exportación CSV de datos abiertos")
 
 @rq.job(timeout=300)
 def get_ecoe_data_csv(ecoe_id: int):
@@ -190,38 +212,26 @@ def get_ecoe_data_csv(ecoe_id: int):
 
 @rq.job(timeout=300)
 def generate_reports(id_ecoe: int):
-    from weasyprint import CSS, HTML
     import os
+    import shutil
+    from weasyprint import CSS, HTML
     from flask import current_app
     from app.statistics.calculations import get_report_data
     from app.statistics.export_ecoe import get_ecoe_data
-    import shutil
 
+    urlbase = None
+    zip_path = None
     try:
         rq.set_task_progress(1)
+        template = load_template(id_ecoe)
         df = get_ecoe_data(id_ecoe)
+        student_data = get_report_data(df)
+        if student_data is None or len(student_data) == 0:
+            raise ValueError("La ECOE no tiene datos de estudiantes para generar informes")
 
-        try:
-            student_data = get_report_data(df)
-        except Exception as err:
-            print(err)
-        
-        if(len(student_data) == 0):
-            return
-
-        if student_data is None:
-            # TODO: Mensaje de error o excepción
-            return None
-        
-        try:
-            template = load_template(id_ecoe)
-        except ValueError:
-            # TODO: Mensaje de error o excepción
-            return
-        
         urlarchive = os.path.join(os.path.dirname(current_app.instance_path),  current_app.config.get("DEFAULT_ARCHIVE_ROUTE"))
         urlbase = urlarchive + "/ecoe-" + str(id_ecoe)
-        
+
         if os.path.exists(urlbase):
             shutil.rmtree(urlbase)
 
@@ -229,39 +239,38 @@ def generate_reports(id_ecoe: int):
 
         # Página A4 con márgenes de 10 mm, como hacía wkhtmltopdf; un @page de la plantilla tiene prioridad.
         page_css = CSS(string="@page { size: A4; margin: 10mm; }")
+        # La plantilla solo puede cargar imágenes data: y hosts https de OPENECOE_REPORT_ALLOWED_HOSTS.
+        url_fetcher = report_url_fetcher()
         results_by_student = student_data.transpose().to_dict()
 
         for i, student in enumerate(results_by_student):
             ref_ecoe = results_by_student[student]['ref_ecoe'].replace(" ", "_")
             output_text = template.render(results_by_student[student])
             url = urlbase + "/grades-" + ref_ecoe + ".pdf"
-            HTML(string=output_text).write_pdf(url, stylesheets=[page_css])
+            HTML(string=output_text, url_fetcher=url_fetcher).write_pdf(url, stylesheets=[page_css])
             rq.set_task_progress(round(i/len(student_data)*99))
-        
+
         filename = zipped_reports_filename(id_ecoe, False)
         absolute_url = f"{urlarchive}/{filename}"
+        zip_path = absolute_url + ".zip"
         shutil.make_archive(absolute_url, 'zip', root_dir = urlbase, base_dir = "./")
         shutil.rmtree(urlbase)
-        
+
         rq.finish_job(file=zipped_reports_filename(id_ecoe, True))
         return True
-    except Exception as err:
-        for arg in err.args:
-            error = ""
-            error = error + arg
-        print(error)
-        return "ko - Error: " + error
+    except Exception:
+        if urlbase:
+            shutil.rmtree(urlbase, ignore_errors=True)
+        _remove_partial(zip_path)
+        _fail_job("generación de informes de la ECOE %s" % id_ecoe)
 
 def load_template(id_ecoe: int):
     from app.model.ReportTemplate import ReportTemplate
-    import jinja2
     report_template = db.session.query(ReportTemplate).filter_by(id_ecoe=id_ecoe).first()
     if not report_template:
         raise ValueError(f"No se encontró una plantilla para el ECOE con id {id_ecoe}")
 
-    templateLoader = jinja2.BaseLoader()
-    templateEnv = jinja2.Environment(loader=templateLoader)
-    return templateEnv.from_string(report_template.html)
+    return template_environment().from_string(report_template.html)
 
 def zipped_reports_filename(id_ecoe: int, extension: bool ) -> str:
     return f"grades-ecoe{id_ecoe}.zip" if extension else f"grades-ecoe{id_ecoe}"
