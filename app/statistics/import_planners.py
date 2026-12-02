@@ -1,160 +1,244 @@
+"""Importación de planificadores desde un Excel (.xlsx).
+
+Todo se carga y se valida acotado a la ECOE indicada; si alguna fila es inválida no se
+escribe nada (importación atómica).
+"""
+import io
+import math
+import re
+import zipfile
+
 import pandas as pd
+from flask import current_app
+
 from app.model import db
-from app.model import Planner, Shift, Round, Student
+from app.model import Planner, Round, Shift, Student
+
+REQUIRED_COLUMNS = ("dni", "shift_code", "round_code", "id_planner", "planner_order")
+MAX_ERRORS = 100
+MAX_PLANNER_ORDER = 100000
+MAX_ZIP_ENTRIES = 1000
+MAX_SHOWN_CHARS = 50
 
 
+class PlannerImportError(Exception):
+    """Error de importación: ``message`` genérico y, si procede, ``errors`` por fila."""
 
-def get_row_student(dni, ecoe_id: int) -> pd.DataFrame:
-    connection = db.engine
+    def __init__(self, message: str, errors: list | None = None):
+        super().__init__(message)
+        self.message = message
+        self.errors = errors or []
 
-    query=f'''SELECT id FROM student
-        WHERE id_ecoe={ecoe_id}
-        AND dni={dni};
-    '''
-    df = pd.read_sql(query, connection)
+
+def _check_zip(content: bytes):
+    """Rechaza antes de pandas los .xlsx que no son zip, descomprimen demasiado o tienen demasiadas entradas."""
+    limit = current_app.config.get("IMPORT_MAX_UNCOMPRESSED_BYTES", 50 * 1024 * 1024)
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            infos = archive.infolist()
+    except Exception:
+        raise PlannerImportError("El archivo no es un .xlsx válido.")
+    if len(infos) > MAX_ZIP_ENTRIES:
+        raise PlannerImportError("El archivo Excel contiene demasiadas partes internas.")
+    if sum(i.file_size for i in infos) > limit:
+        raise PlannerImportError("El contenido del archivo Excel es demasiado grande.")
+
+
+def read_planners_file(content: bytes) -> pd.DataFrame:
+    """Lee el Excel. Cualquier fallo de lectura sale con un mensaje genérico (sin rutas ni trazas)."""
+    _check_zip(content)
+    try:
+        df = pd.read_excel(io.BytesIO(content), engine="openpyxl", dtype=str)
+    except Exception:
+        raise PlannerImportError("No se ha podido leer el archivo Excel. Comprueba que es un .xlsx válido.")
+
+    max_rows = current_app.config.get("IMPORT_MAX_ROWS", 20000)
+    if len(df) > max_rows:
+        raise PlannerImportError("El archivo tiene demasiadas filas (máximo %d)." % max_rows)
+
+    df.columns = [str(c).strip() for c in df.columns]
+    missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
+    if missing:
+        raise PlannerImportError("Faltan columnas obligatorias: %s." % ", ".join(missing))
     return df
 
-def get_student_rows_number(dni, ecoe_id: int) -> int:
 
-    count = db.session.query(Student).filter_by(
-        id_ecoe=ecoe_id,
-        dni=dni
-    ).count()
+def _short(value) -> str:
+    """Valor del Excel recortado para copiarlo a un mensaje."""
+    value = str(value)
+    return value if len(value) <= MAX_SHOWN_CHARS else value[:MAX_SHOWN_CHARS] + "…"
 
-    return count
 
-def get_row_round(round_code: int, ecoe_id: int) -> pd.DataFrame:
-    connection = db.engine
+def _text(value):
+    """Texto limpio de una celda o ``None`` si está vacía (el ``0`` es un valor)."""
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    value = str(value).strip()
+    return value or None
 
-    query=f'''SELECT id FROM round
-        WHERE id_ecoe={ecoe_id}
-        AND round_code={round_code};
-    '''
-    df = pd.read_sql(query, connection)
-    return df
 
-def get_round_rows_number(round_code: int, ecoe_id: int) -> int:
-    
-    count = db.session.query(Round).filter_by(
-        id_ecoe=ecoe_id,
-        round_code=round_code
-    ).count()
+def _unquote(value):
+    """Quita el ``'`` inicial que la exportación añade ante ``=``, ``+``, ``-`` o ``@``; en otros casos no toca nada."""
+    if value is not None and len(value) > 1 and value[0] == "'" and value[1] in "=+-@":
+        return value[1:]
+    return value
 
-    return count
 
-def get_row_shift(shift_code: int, ecoe_id: int) -> pd.DataFrame:
-    connection = db.engine
+def _is_blank_row(raw) -> bool:
+    """Estudiante sin plaza (como lo exporta la exportación): turno, ronda, id_planner y orden vacíos."""
+    return all(_text(raw[c]) is None for c in ("shift_code", "round_code", "id_planner", "planner_order"))
 
-    query=f'''SELECT id FROM shift
-        WHERE id_ecoe={ecoe_id}
-        AND shift_code={shift_code};
-    '''
-    df = pd.read_sql(query, connection)
-    return df
 
-def get_shift_rows_number(shift_code: int, ecoe_id: int) -> int:
-    count = db.session.query(Shift).filter_by(
-        id_ecoe=ecoe_id,
-        shift_code=shift_code
-    ).count()
+def _non_negative_int(value):
+    """Entero >= 0 desde el texto de la celda (admite ``3`` y ``3.0``); ``None`` si no lo es."""
+    value = _text(value)
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(number) or number != int(number) or number < 0:
+        return None
+    return int(number)
 
-    return count
 
-def get_assigned_planners(id_planner :int, planner_order :int, ecoe_id :int) -> pd.DataFrame:
-    connection = db.engine
-    query=f'''SELECT id FROM student
-            WHERE id_ecoe={ecoe_id}
-            AND id_planner={id_planner}
-            AND planner_order={planner_order};
-    '''
-    df = pd.read_sql(query, connection)
-    return df
+def _code(value):
+    """Código de turno/ronda como texto; ``3.0`` (Excel numérico) equivale a ``3``."""
+    value = _unquote(_text(value))
+    if value is not None and re.fullmatch(r"\d+\.0+", value):
+        value = value.split(".")[0]
+    return value
 
-def get_assigned_planners_rows_number(id_planner :int, planner_order :int, ecoe_id :int) -> int:
-    count = db.session.query(Student).filter_by(
-        id_ecoe=ecoe_id,
-        id_planner=id_planner,
-        planner_order=planner_order
-    ).count()
-    return count
 
-def set_student_in_planner(dni: int, id_planner: int, planner_order: int, ecoe_id: int) -> pd.DataFrame:
-    connection = db.engine
-    query=f'''UPDATE student
-        SET id_planner={id_planner}, planner_order={planner_order}
-        WHERE ecoe_id={ecoe_id} AND dni={dni};
-    '''
-    df = pd.read_sql(query,connection)
-    return df
+def validate_planner_rows(df: pd.DataFrame, ecoe_id: int) -> list[dict]:
+    """Valida todas las filas contra la ECOE ``ecoe_id``; devuelve las filas listas o lanza ``PlannerImportError``.
 
-def add_planner(ecoe_id: int,id_planner: int, id_shift: int, id_round: int) -> pd.DataFrame:
-    connection=db.engine
-    query=f'''INSERT INTO planner (id, id_shift, id_round)
-        VALUES ({id_planner},{id_shift},{id_round});
-    '''
-    df=pd.read_sql(query, connection)
-    return df
+    El planificador es ``(turno, ronda)``; ``id_planner`` del fichero solo se valida como dato.
+    """
+    shifts = {s.shift_code: s.id for s in Shift.query.filter_by(id_ecoe=ecoe_id)}
+    rounds = {r.round_code: r.id for r in Round.query.filter_by(id_ecoe=ecoe_id)}
+    students = {}
+    for student in Student.query.filter_by(id_ecoe=ecoe_id):
+        students.setdefault(student.dni, student.id)
 
-def bulk_import_planners(self, planners_to_import: list[dict]):
-    if not planners_to_import:
-        return
+    # Plazas ya ocupadas en la BD: (turno, ronda, orden) -> ids de estudiantes de esta ECOE
+    occupied = {}
+    for student_id, id_shift, id_round, order in (
+        db.session.query(Student.id, Planner.id_shift, Planner.id_round, Student.planner_order)
+        .join(Planner, Student.id_planner == Planner.id)
+        .filter(Student.id_ecoe == ecoe_id, Student.planner_order.isnot(None))
+    ):
+        occupied.setdefault((id_shift, id_round, order), set()).add(student_id)
+    in_file = {students[d] for d in (_unquote(_text(r["dni"])) for _, r in df.iterrows() if not _is_blank_row(r))
+               if d in students}
+
+    rows, errors = [], []
+    seen_slots, seen_dnis = {}, {}
+
+    for index, raw in df.iterrows():
+        row = int(index) + 2  # la fila 1 del Excel es la cabecera
+        problems = []
+
+        if _is_blank_row(raw):
+            continue  # estudiante sin plaza: se ignora y no se modifica
+
+        dni = _unquote(_text(raw["dni"]))
+        shift_code = _code(raw["shift_code"])
+        round_code = _code(raw["round_code"])
+        id_planner = _non_negative_int(raw["id_planner"])
+        planner_order = _non_negative_int(raw["planner_order"])
+
+        if dni is None:
+            problems.append("el DNI está vacío")
+        elif dni not in students:
+            problems.append("el DNI '%s' no existe en esta ECOE" % _short(dni))
+        if shift_code is None:
+            problems.append("el código de turno está vacío")
+        elif shift_code not in shifts:
+            problems.append("el turno '%s' no existe en esta ECOE" % _short(shift_code))
+        if round_code is None:
+            problems.append("el código de ronda está vacío")
+        elif round_code not in rounds:
+            problems.append("la ronda '%s' no existe en esta ECOE" % _short(round_code))
+        if id_planner is None:
+            problems.append("id_planner debe ser un número entero no negativo")
+        if planner_order is None:
+            problems.append("planner_order debe ser un número entero no negativo")
+        elif planner_order > MAX_PLANNER_ORDER:
+            problems.append("planner_order no puede superar %d" % MAX_PLANNER_ORDER)
+            planner_order = None
+
+        if planner_order is not None and shift_code in shifts and round_code in rounds:
+            slot = (shifts[shift_code], rounds[round_code], planner_order)
+            if slot in seen_slots:
+                problems.append("repite el turno, la ronda y el orden de la fila %d" % seen_slots[slot])
+            else:
+                seen_slots[slot] = row
+                if occupied.get(slot, set()) - in_file:
+                    problems.append("el orden %d de ese turno y ronda ya está ocupado por otro estudiante "
+                                    "que no está en el fichero" % planner_order)
+        if dni is not None and dni in students:
+            if dni in seen_dnis:
+                problems.append("el DNI '%s' ya aparece en la fila %d" % (_short(dni), seen_dnis[dni]))
+            else:
+                seen_dnis[dni] = row
+
+        if problems:
+            joined = "; ".join(problems)
+            errors.append({"row": row, "message": joined[0].upper() + joined[1:] + "."})
+            continue
+
+        rows.append({
+            "student_id": students[dni],
+            "id_shift": shifts[shift_code],
+            "id_round": rounds[round_code],
+            "planner_order": planner_order,
+        })
+
+    if errors:
+        total = len(errors)
+        raise PlannerImportError(
+            "El archivo contiene errores; no se ha importado nada." + (
+                " Se muestran los %d primeros." % MAX_ERRORS if total > MAX_ERRORS else ""),
+            errors[:MAX_ERRORS],
+        )
+    return rows
+
+
+def bulk_import_planners(ecoe_id: int, rows: list[dict]) -> int:
+    """Asigna estudiantes a planificadores (turno, ronda) de la ECOE ``ecoe_id`` en una única transacción.
+
+    El id del planificador lo asigna siempre la BD.
+    """
+    if not rows:
+        return 0
 
     try:
-        # PRE-CARGA de datos relevantes
-        shift_codes = {p['shift_code'] for p in planners_to_import}
-        round_codes = {p['round_code'] for p in planners_to_import}
-        student_dnis = {p['dni'] for p in planners_to_import}
-
-        # Mapeamos por shift_code y round_code
-        shifts_map = {s.shift_code: s for s in db.session.query(Shift).filter(Shift.shift_code.in_(shift_codes))}
-        rounds_map = {r.round_code: r for r in db.session.query(Round).filter(Round.round_code.in_(round_codes))}
-        students_map = {st.dni: st for st in db.session.query(Student).filter(Student.dni.in_(student_dnis))}
-
-        # Mapeo de planificadores existentes (clave: (id_shift, id_round))
-        existing_planners = db.session.query(Planner).all()
-        planners_map = {(p.id_shift, p.id_round): p for p in existing_planners}
-        
-        existing_ids = {
-            planner.id for planner in db.session.query(Planner.id).filter(
-                Planner.id.in_({p['id_planner'] for p in planners_to_import})
-            )
+        planners_map = {
+            (p.id_shift, p.id_round): p
+            for p in Planner.query.filter(
+                Planner.id_shift.in_({r["id_shift"] for r in rows}),
+                Planner.id_round.in_({r["id_round"] for r in rows}))
         }
+        students = {s.id: s for s in Student.query.filter(
+            Student.id_ecoe == ecoe_id, Student.id.in_({r["student_id"] for r in rows}))}
 
-        # CREACIÓN EN MEMORIA
-        for data in planners_to_import:
-            shift_obj = shifts_map.get(data['shift_code'])
-            round_obj = rounds_map.get(data['round_code'])
-
-            if not shift_obj or not round_obj:
-                raise ValueError(f"No se encontró el turno '{data['shift_code']}' o la ronda '{data['round_code']}'")
-
-            planner = planners_map.get((shift_obj.id, round_obj.id))
-
-
-            if not planner:
-                if data['id_planner'] not in existing_ids:
-                    planner = Planner(
-                        id=data['id_planner'],  # Intentamos usar el ID propuesto si no existe
-                        id_shift=shift_obj.id,
-                        id_round=round_obj.id
-                    )
-                else:
-                    planner = Planner(
-                        id_shift=shift_obj.id,
-                        id_round=round_obj.id
-                    )
+        for data in rows:
+            key = (data["id_shift"], data["id_round"])
+            planner = planners_map.get(key)
+            if planner is None:
+                planner = Planner(id_shift=data["id_shift"], id_round=data["id_round"])
                 db.session.add(planner)
-                planners_map[(shift_obj.id, round_obj.id)] = planner
+                db.session.flush()
+                planners_map[key] = planner
 
-            student = students_map.get(data['dni'])
-            if not student:
-                raise ValueError(f"No se encontró ningún estudiante con DNI '{data['dni']}'")
-
+            student = students[data["student_id"]]
             student.id_planner = planner.id
-            student.planner_order = data['planner_order']
+            student.planner_order = data["planner_order"]
 
         db.session.commit()
-
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        raise e
+        raise
+    return len(rows)

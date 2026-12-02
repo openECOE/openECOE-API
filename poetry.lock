@@ -2637,4 +2637,4 @@ test = ["pytest"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4"
-content-hash = "326b877f196b987ef6b7400e1c6a82c88596f7081180a69c441ae39b7f3ecfb3"
+content-hash = "e87ce59664bb2af62dc867b2933330bd7d09caa55d64e838404d0897ba806bdf"
