@@ -11,11 +11,13 @@ services:
         condition: service_healthy
       redis:
         condition: service_started
+    # Contraseñas (OPENECOE_DB_PASSWORD…) desde el .env de la raíz del repo
+    # (ruta relativa a este fichero). Créalo con `make env`.
+    env_file: ../.env
     environment:
       OPENECOE_DB_HOST: db
       OPENECOE_DB_PORT: 3306
       OPENECOE_DB_USER: openecoe
-      OPENECOE_DB_PASSWORD: openecoe
       OPENECOE_DB_NAME: openECOE_dev
       OPENECOE_REDIS_HOST: redis
       OPENECOE_REDIS_PORT: 6379

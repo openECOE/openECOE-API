@@ -29,6 +29,18 @@ Antes del API: `.docker/deploy/alembic.sh` (migraciones) y `.docker/deploy/first
 inicial). La imagen `openecoe/one-for-all` (repositorio [docker](https://github.com/openECOE/docker)) los lanza todos
 juntos con nginx delante.
 
+## Contraseñas y claves de los ficheros compose
+Los ficheros `docker-compose.yml` y `.docker/docker-compose.*.yml` no traen contraseñas: las leen de un `.env` en la raíz del repositorio
+(`PASSWORD`, `OPENECOE_SECRET`, `OPENECOE_DB_PASSWORD`, `MYSQL_PASSWORD` y `MYSQL_ROOT_PASSWORD`) y, si faltan, compose falla indicando cuál.
+
+* `make env` crea `.env` desde [.env.example](.env.example) con valores aleatorios (si `.env` ya existe, no lo toca), o bien
+  `cp .env.example .env` y sustituye cada `cambiar-esto` por un valor propio.
+* `make env` también genera `environments/dev.env` y `environments/test.env` (desde sus `.example`) para depurar con VS Code, con la misma contraseña de base de datos.
+* `OPENECOE_DB_PASSWORD` y `MYSQL_PASSWORD` deben ser la misma contraseña.
+* **No uses nunca un valor de ejemplo** y no subas el `.env` al repositorio (ya está en `.gitignore`).
+* Si ya desplegaste con el ejemplo anterior, el administrador inicial tiene la contraseña de ejemplo y la clave de sesión y las contraseñas de
+  MySQL también son públicas: cambia la contraseña del administrador, `OPENECOE_SECRET` y las contraseñas de MySQL.
+
 ## Informes PDF: plantillas sin recursos externos
 Norma de [ADR 0001](docs/adr/0001-informes-sin-recursos-externos.md): las plantillas de informe solo pueden usar **imágenes incrustadas**
 (`data:`). Al generar el PDF, `file://` y cualquier recurso de red (`http://`, `https://`…) están **bloqueados**, salvo los hosts `https`
