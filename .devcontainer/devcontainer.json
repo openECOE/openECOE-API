@@ -6,7 +6,7 @@
 	],
 	"service": "workspace",
 	"workspaceFolder": "/workspaces/openECOE-API",
-	"postCreateCommand": "bash -lc 'poetry config virtualenvs.in-project true --local && poetry install --with dev,api,chrono --no-root'",
+	"postCreateCommand": "bash -lc 'poetry config virtualenvs.in-project true --local && poetry install --with dev --no-root'",
 
 	// 👇 Features to add to the Dev Container. More info: https://containers.dev/implementors/features.
 	// "features": {},
@@ -32,7 +32,6 @@
 		"OPENECOE_DB_HOST": "db",
 		"OPENECOE_DB_PORT": "3306",
 		"OPENECOE_DB_USER": "openecoe",
-		"OPENECOE_DB_PASSWORD": "openecoe",
 		"OPENECOE_DB_NAME": "openECOE_dev",
 		"OPENECOE_REDIS_HOST": "redis",
 		"OPENECOE_REDIS_PORT": "6379",

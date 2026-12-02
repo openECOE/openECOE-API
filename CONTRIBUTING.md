@@ -14,13 +14,13 @@ Para usarlo, primero se debe abrir el proyecto y abrir el contendor utilizando e
 Al arrancar el dev container se ejecuta automáticamente Poetry para preparar el entorno:
 
 - Se configura Poetry para crear el entorno virtual dentro del proyecto (`.venv`)
-- Se instalan automáticamente las dependencias necesarias (`dev`, `api` y `chrono`) sin instalar el proyecto como paquete (`--no-root`)
+- Se instalan automáticamente las dependencias (las de la aplicación y el grupo `dev`) sin instalar el proyecto como paquete (`--no-root`)
 - El intérprete de Python de VS Code queda apuntando a `${workspaceFolder}/.venv/bin/python`
 
 Si necesitas volver a instalar dependencias manualmente, puedes ejecutar:
 
 ```bash
-poetry install --with dev,api,chrono
+poetry install --with dev
 ```
 
 ## Montar Bases de Datos
@@ -28,6 +28,18 @@ poetry install --with dev,api,chrono
 El proyecto requiere dos bases de datos, una de MySql y Redis. Para utilizarlas se va a lanzar estas dos en sus respectivos contenedores.
 
 Para esto, se hace uso de la herramienta Docker Compose con el archivo [docker-compose.yml](./docker-compose.yml).
+
+Antes hay que definir las contraseñas y claves en un `.env` en la raíz (los ficheros compose no traen valores):
+
+```bash
+make env                    # crea .env con valores aleatorios; si ya existe, no lo toca
+# o bien: cp .env.example .env  y sustituir cada "cambiar-esto" por un valor propio
+```
+
+> No uses nunca un valor de ejemplo ni subas el `.env` al repositorio. `OPENECOE_DB_PASSWORD` y `MYSQL_PASSWORD` deben coincidir.
+> Quien desplegó con el ejemplo anterior debe cambiar la contraseña del administrador, `OPENECOE_SECRET` y las contraseñas de MySQL.
+> `make env` también genera `environments/dev.env` y `environments/test.env` (ignorados por git), que usa VS Code para depurar.
+> El devcontainer también lee ese `.env`: ejecuta `make env` antes de abrirlo.
 
 Desde fuera del contenedor abrir una terminal y ejecutar el comando desde la ruta base del proyecto
 

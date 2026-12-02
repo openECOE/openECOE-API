@@ -70,9 +70,18 @@ class BaseConfig:
     CORS_EXPOSE_HEADERS = "x-total-count"
     EXPORT_FILE_TYPES = ["csv", "tsv", "csvz", "tsvz", "xls", "xlsx", "xlsm", "ods"]
     DEFAULT_EXPORT_FILE_TYPE = "csv"
-    DEFAULT_ARCHIVE_ROUTE = "archive"
+    # Directorio de los ficheros que generan los trabajos (exportaciones, informes). Relativo al código o absoluto.
+    DEFAULT_ARCHIVE_ROUTE = os.environ.get("OPENECOE_ARCHIVE_DIR", "archive")
+    # Tamaño máximo (bytes) de los Excel de importación, por ejemplo planificadores (por defecto, 5 MB).
+    IMPORT_MAX_BYTES = int(os.environ.get("OPENECOE_IMPORT_MAX_BYTES", str(5 * 1024 * 1024)))
+    # Límites del .xlsx de importación: bytes descomprimidos (por defecto, 50 MB) y filas (por defecto, 20000).
+    IMPORT_MAX_UNCOMPRESSED_BYTES = int(os.environ.get("OPENECOE_IMPORT_MAX_UNCOMPRESSED_BYTES", str(50 * 1024 * 1024)))
+    IMPORT_MAX_ROWS = int(os.environ.get("OPENECOE_IMPORT_MAX_ROWS", "20000"))
     DEFAULT_TEMPLATE_ROUTE = "template"
-    CHRONO_ROUTE = "http://localhost:5001"
+    # Cronómetro: en la misma máquina o contenedor (one-for-all) o en otro (OPENECOE_CHRONO_URL).
+    CHRONO_ROUTE = os.environ.get("OPENECOE_CHRONO_URL", "http://localhost:5001")
+    # Segundos máximos de espera de lectura al cronómetro (la conexión espera 3 s).
+    CHRONO_TIMEOUT = float(os.environ.get("OPENECOE_CHRONO_TIMEOUT", "10"))
     
     
     """Potion configuration."""
@@ -94,6 +103,8 @@ class BaseConfig:
     SQLALCHEMY_ECHO = literal_eval(
         os.environ.get("SQLALCHEMY_ECHO")
     )
+    # Comprueba la conexión antes de usarla y la renueva antes del wait_timeout de MySQL.
+    SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True, "pool_recycle": 3600}
 
     """Redis configuration"""
     OPENECOE_REDIS_HOST = os.environ.get("OPENECOE_REDIS_HOST")

@@ -73,9 +73,27 @@ class User(UserMixin, db.Model):
     def check_token(token, expires_in=86400):
         now = datetime.utcnow()
         user = User.query.filter_by(token=token).first()
-        if user is None or user.token_expiration < datetime.utcnow():
+        if user is None or user.token_expiration is None or user.token_expiration < now:
             return None
-        user.token_expiration = now + timedelta(seconds=expires_in)
+        # Solo se prolonga cuando queda menos de la mitad de la validez, y con
+        # un UPDATE corto confirmado al instante para no retener el bloqueo de
+        # la fila durante el resto de la petición.
+        if user.token_expiration < now + timedelta(seconds=expires_in / 2):
+            user_id = user.id
+            # Condicionado al token y a que no haya caducado: si un logout lo
+            # revocó entre el SELECT y el UPDATE, no se reactiva.
+            updated = User.query.filter(
+                User.id == user_id,
+                User.token == token,
+                User.token_expiration >= now,
+            ).update(
+                {"token_expiration": now + timedelta(seconds=expires_in)},
+                synchronize_session=False,
+            )
+            db.session.commit()
+            if updated == 0:
+                return None
+            user = db.session.get(User, user_id)
         return user
 
     @staticmethod
@@ -93,9 +111,9 @@ class User(UserMixin, db.Model):
             _args += ['%s=%s' % (key, arg) for key, arg in kwargs.items()]
             _list_args = ', '.join(_args)
 
-            _job = Job(id=_rq_job.get_id(), name='%s(%s)' % (_rq_job.func_name, _list_args), description=description, user_id=self.id)
+            _job = Job(id=_rq_job.id, name='%s(%s)' % (_rq_job.func_name, _list_args), description=description, user_id=self.id)
         else:
-            _job = Job(id=_rq_job.get_id(), name='%s(%s)' % (_rq_job.func_name, custom_args), description=description, user_id=self.id)
+            _job = Job(id=_rq_job.id, name='%s(%s)' % (_rq_job.func_name, custom_args), description=description, user_id=self.id)
         db.session.add(_job)
         db.session.commit()
         return _job
