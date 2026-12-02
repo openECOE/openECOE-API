@@ -22,6 +22,7 @@ RUN poetry export --only main --format requirements.txt --output requirements.tx
 
 FROM ${PYTHON_IMAGE} AS prod
 ARG GIT_COMMIT="-"
+ARG OPENECOE_VERSION=develop
 # Librerías de WeasyPrint (informes PDF) y fuentes; sin binarios setuid/setgid.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 \
@@ -42,7 +43,8 @@ RUN python -m compileall -q -j 0 /app/api /opt/venv \
  && printf '\nopenecoe-api builded %s [%s] -> %s -> python-%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$GIT_COMMIT" "$OS" "$PY" >> /etc/os-release
 
 # XDG_CACHE_HOME: caché de fontconfig (WeasyPrint) en /tmp; el HOME no existe y el resto puede ser de solo lectura.
-ENV PATH=/opt/venv/bin:$PATH \
+ENV OPENECOE_VERSION=$OPENECOE_VERSION \
+    PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     FLASK_APP=openecoe-api.py \

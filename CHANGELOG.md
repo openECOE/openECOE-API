@@ -1,5 +1,7 @@
 # Changelog
 
+> A partir de la próxima versión, este fichero lo actualiza un PR automático tras cada publicación (git-cliff, `cliff.toml`). Lo anterior se conserva tal cual.
+
 Todos los cambios relevantes de este proyecto se documentan aquí.
 
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y el proyecto usa
