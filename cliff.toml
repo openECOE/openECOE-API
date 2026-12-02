@@ -1,0 +1,49 @@
+# git-cliff: changelog y versión a partir de los títulos de PR fusionados con squash (Conventional Commits).
+# https://git-cliff.org/docs/configuration
+
+[changelog]
+header = """
+# Changelog\n
+"""
+body = """
+{% if version %}\
+## [{{ version | trim_start_matches(pat="v") }}] - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else %}\
+## [Sin publicar]
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}\
+- {% if commit.scope %}**{{ commit.scope }}**: {% endif %}\
+{% if commit.breaking %}[**ruptura**] {% endif %}\
+{{ commit.message | upper_first }}\
+{% endfor %}
+{% endfor %}\n
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = true
+split_commits = false
+protect_breaking_commits = false
+filter_commits = false
+# Las candidatas -rc no cuentan como base de la siguiente versión
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+sort_commits = "oldest"
+
+# (#123) -> enlace al PR de este repo
+commit_preprocessors = [
+  { pattern = '\(#([0-9]+)\)', replace = "([#${1}](https://github.com/openECOE/openECOE-API/pull/${1}))" },
+]
+
+commit_parsers = [
+  { message = "^docs\\(changelog\\)", skip = true },
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^feat", group = "Novedades" },
+  { message = "^fix", group = "Correcciones" },
+  { message = "^perf", group = "Rendimiento" },
+  { message = "^docs", group = "Documentación" },
+  { message = ".*", group = "Otros" },
+]

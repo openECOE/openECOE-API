@@ -7,7 +7,7 @@ Gracias por querer contribuir a openECOE-API. Este documento explica el flujo de
 1. Si el cambio es grande, **abre antes una issue** para comentarlo.
 2. Haz un **fork** del repositorio y crea tu rama **desde `main`** (`git checkout -b feature/mi-cambio main`).
 3. Escribe el cambio con sus **tests** (`poetry run pytest tests`) y comprueba el lint (ver [Tests y lint en local](#tests-y-lint-en-local)).
-4. Abre un **PR contra `main`**. **Un PR por funcionalidad y por repo**; si el cambio toca también `openECOE-WebUI-ng` o `docker`,
+4. Abre un **PR contra `main`**. **Un PR por funcionalidad y por repo**; si el cambio toca también `openECOE-WebUI-ng` u `openECOE-release`,
    abre un PR en cada uno y enlaza el del otro repo.
 5. **No incluyas secretos ni credenciales**: la configuración va por variables de entorno (`make env` crea tu `.env`; ver [Montar Bases de Datos](#montar-bases-de-datos)).
 6. Rellena la plantilla del PR. La CI (flake8 y pytest) debe estar en verde.
@@ -15,6 +15,55 @@ Gracias por querer contribuir a openECOE-API. Este documento explica el flujo de
 > **Transición:** hasta que `master` pase a llamarse `main`, abre los PR contra `develop`.
 
 Las versiones y las imágenes se publican por tags; ver [RELEASING.md](RELEASING.md).
+
+## Título del PR y commits
+
+Solo se fusiona con **squash**: el **título del PR** pasa a ser el mensaje del commit en `main`, y de él salen el changelog y
+la versión. Debe seguir [Conventional Commits](https://www.conventionalcommits.org/es/v1.0.0/), y un workflow lo valida:
+
+```text
+tipo(ámbito opcional): descripción en español
+```
+
+| Tipo | Uso | Efecto en la versión |
+|---|---|---|
+| `feat` | funcionalidad nueva | sube la menor (1.1.0 → 1.2.0) |
+| `fix` | corrección de un error | sube el parche (1.1.0 → 1.1.1) |
+| `perf` | mejora de rendimiento | sube el parche |
+| `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert` | sin cambio de comportamiento | no suben versión por sí solos |
+
+Un cambio incompatible se marca con `!` tras el tipo o el ámbito (`feat(api)!: ...`) y sube la mayor.
+
+Ejemplos:
+
+- `feat(planificador): elegir el orden de la autoasignación`
+- `fix(resultados): no fallar al exportar una ECOE sin estudiantes`
+- `docs: explicar cómo firmar los commits`
+
+Los commits intermedios del PR pueden tener cualquier mensaje, pero cada uno debe llevar la firma DCO.
+
+## Firma DCO
+
+Todos los commits deben llevar la línea `Signed-off-by: Nombre <correo>`; una app lo comprueba en cada PR. Se añade con:
+
+```bash
+git commit -s -m "mensaje"
+```
+
+Con ello certificas el [Developer Certificate of Origin](https://developercertificate.org/): que tienes derecho a aportar ese
+código bajo la licencia del proyecto (GPL-3.0). No hay CLA ni cesión de derechos: cada autor conserva su copyright.
+
+Para firmar commits ya hechos (por ejemplo, los de tu rama respecto a `main`):
+
+```bash
+git rebase --signoff main
+git push --force-with-lease
+```
+
+## Un PR por funcionalidad
+
+Cada PR contiene una sola funcionalidad o corrección y afecta a un solo repo, porque es una única entrada del changelog.
+Si el cambio toca varios repos, abre un PR en cada uno y enlázalos.
 
 ## Tests y lint en local
 
