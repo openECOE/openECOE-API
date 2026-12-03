@@ -15,9 +15,30 @@
 #      along with openECOE-API.  If not, see <https://www.gnu.org/licenses/>.
 
 from app.model import Organization
+import os
+
 from flask import Blueprint, current_app, jsonify
 
 bp = Blueprint('status', __name__)
+
+
+def get_version_info():
+    """Versión, commit y fecha de compilación de la imagen (variables de entorno fijadas en el Dockerfile)."""
+    return {
+        "component": "api",
+        "version": os.environ.get("OPENECOE_VERSION", "develop"),
+        "commit": os.environ.get("OPENECOE_COMMIT", "-"),
+        "build_date": os.environ.get("OPENECOE_BUILD_DATE", "-"),
+    }
+
+
+@bp.route("/version")
+def version():
+    response = jsonify(get_version_info())
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 #http://127.0.0.1:5000/status para acceder a esta ruta
 @bp.route("/")
 def status():

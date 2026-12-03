@@ -29,12 +29,6 @@ Antes del API: `.docker/deploy/alembic.sh` (migraciones) y `.docker/deploy/first
 inicial). La imagen `openecoe/one-for-all` (repositorio [openECOE-release](https://github.com/openECOE/openECOE-release)) los lanza todos
 juntos con nginx delante.
 
-## Informes PDF: plantillas sin recursos externos
-Norma de [ADR 0001](docs/adr/0001-informes-sin-recursos-externos.md): las plantillas de informe solo pueden usar **imágenes incrustadas**
-(`data:`). Al generar el PDF, `file://` y cualquier recurso de red (`http://`, `https://`…) están **bloqueados**, salvo los hosts `https`
-de `OPENECOE_REPORT_ALLOWED_HOSTS` (sin redirecciones). Un recurso bloqueado se omite, se registra un aviso en el log y el PDF se genera igualmente.
-La plantilla Jinja se ejecuta en un entorno aislado (sandbox) con autoescape de HTML: no puede acceder a atributos internos de Python.
-
 ## Contraseñas y claves de los ficheros compose
 Los ficheros `docker-compose.yml` y `.docker/docker-compose.*.yml` no traen contraseñas: las leen de un `.env` en la raíz del repositorio
 (`PASSWORD`, `OPENECOE_SECRET`, `OPENECOE_DB_PASSWORD`, `MYSQL_PASSWORD` y `MYSQL_ROOT_PASSWORD`) y, si faltan, compose falla indicando cuál.
@@ -46,6 +40,12 @@ Los ficheros `docker-compose.yml` y `.docker/docker-compose.*.yml` no traen cont
 * **No uses nunca un valor de ejemplo** y no subas el `.env` al repositorio (ya está en `.gitignore`).
 * Si ya desplegaste con el ejemplo anterior, el administrador inicial tiene la contraseña de ejemplo y la clave de sesión y las contraseñas de
   MySQL también son públicas: cambia la contraseña del administrador, `OPENECOE_SECRET` y las contraseñas de MySQL.
+
+## Informes PDF: plantillas sin recursos externos
+Norma de [ADR 0001](docs/adr/0001-informes-sin-recursos-externos.md): las plantillas de informe solo pueden usar **imágenes incrustadas**
+(`data:`). Al generar el PDF, `file://` y cualquier recurso de red (`http://`, `https://`…) están **bloqueados**, salvo los hosts `https`
+de `OPENECOE_REPORT_ALLOWED_HOSTS` (sin redirecciones). Un recurso bloqueado se omite, se registra un aviso en el log y el PDF se genera igualmente.
+La plantilla Jinja se ejecuta en un entorno aislado (sandbox) con autoescape de HTML: no puede acceder a atributos internos de Python.
 
 ## Variables de entorno
 ### Variables de entorno para la conexión con la base de datos

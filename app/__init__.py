@@ -26,6 +26,16 @@ from configs import BaseConfig
 
 flask_app = Flask(__name__)
 
+
+@flask_app.after_request
+def add_version_header(response):
+    version = os.environ.get("OPENECOE_VERSION", "develop")
+    commit = os.environ.get("OPENECOE_COMMIT", "-")
+    value = version if commit == "-" else "{} ({})".format(version, commit[:7])
+    response.headers["X-OpenECOE-Version"] = value
+    return response
+
+
 def create_app(config_class=BaseConfig):
     flask_app.config.from_object(config_class)
     CORS(flask_app)
