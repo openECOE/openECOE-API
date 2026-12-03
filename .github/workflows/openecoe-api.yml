@@ -1,35 +1,67 @@
-# This workflow will install Python dependencies, run tests and lint with a single version of Python
-# For more information see: https://help.github.com/actions/language-and-framework-guides/using-python-with-github-actions
+# Lint, tests y publicación de la imagen openecoe/api.
+#
+# Etiquetas publicadas (Docker Hub):
+#   push a main o develop     -> :develop y :sha-<7>
+#   tag vX.Y.Z-rc.N           -> :X.Y.Z-rc.N y :uat
+#   tag vX.Y.Z                -> nada: la versión final NO compila; la publica el workflow
+#                                «Publicar versión» de openECOE/openECOE-release, que retiqueta
+#                                por digest las imágenes de la candidata como :X.Y.Z y :latest
+#   pull_request              -> nada (solo lint y tests, sin secretos)
+# Durante la transición `develop` se trata como `main`; al retirarla se quita de los disparadores.
 
 name: Build openECOE-API
 
 on:
   workflow_dispatch:
   push:
-    branches: 
-      - "master"
+    branches:
+      - "main"
       - "develop"
-      - "uat"
-    # Publish semver tags as releases.
     tags:
-      - 'v*'
+      - "v*"
   pull_request:
-    branches: 
-      - "master"
-      - "uat"
+    branches:
+      - "main"
+      - "develop"
 
 permissions:
   contents: read
 
 env:
-  # Use docker.io for Docker Hub if empty
-  REGISTRY: docker.io
-  # docker.repository as <account>/<repo>
   IMAGE_NAME: openecoe/api
 
 jobs:
   build:
     runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: openecoe_ci
+          # TestConfig añade «_test» al nombre de la base de SQLALCHEMY_DATABASE_URI
+          MYSQL_DATABASE: openecoe_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -popenecoe_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # La base real es openecoe_test (TestConfig añade «_test»)
+      SQLALCHEMY_DATABASE_URI: mysql+pymysql://root:openecoe_ci@127.0.0.1:3306/openecoe
+      OPENECOE_REDIS_HOST: 127.0.0.1
 
     steps:
     - uses: actions/checkout@v7
@@ -40,13 +72,23 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install flake8
+        pip install poetry==2.5.1
+        poetry install --with dev --no-root
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names
-        flake8 . --count --select=E9,F63,F7,F82 --ignore=F821 --show-source --statistics
+        poetry run flake8 . --count --select=E9,F63,F7,F82 --ignore=F821 --show-source --statistics
         # exit-zero treats all errors as warnings. The GitHub editor is 127 chars wide
-        flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+        poetry run flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+    - name: Test with pytest
+      # DEUDA: se excluyen solo los casos que ya fallan hoy y deben volver a ejecutarse
+      # cuando se arreglen: tests/app/test_chrono_orphan_runtime.py,
+      # tests/app/test_flask_cli.py y tests/app/api (error de recolección).
+      run: |
+        poetry run pytest tests \
+          --ignore=tests/app/test_chrono_orphan_runtime.py \
+          --ignore=tests/app/test_flask_cli.py \
+          --ignore=tests/app/api
 
   docker:
     if: github.event_name != 'pull_request'
@@ -54,84 +96,129 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
-      # This is used to complete the identity challenge
-      # with sigstore/fulcio when running outside of PRs.
-      id-token: write
+    outputs:
+      version: ${{ steps.tags.outputs.version }}
+      branch: ${{ steps.tags.outputs.branch }}
+      publish: ${{ steps.tags.outputs.publish }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      # Calcula las etiquetas a partir de la ref (no se usa type=ref,event=branch)
+      - name: Compute image tags
+        id: tags
+        run: |
+          set -euo pipefail
+          sha7="${GITHUB_SHA::7}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [[ "${GITHUB_REF_NAME}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
+              version="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+              if [ -z "${BASH_REMATCH[2]}" ]; then
+                echo "La versión final ${version} no se compila aquí: la publica openECOE-release (Publicar versión)."
+                {
+                  echo "publish=false"
+                  echo "version=${version}"
+                  echo "branch=main"
+                } >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              tags="${IMAGE_NAME}:${version}"$'\n'"${IMAGE_NAME}:uat"
+              branch="main"
+            else
+              echo "::error::El tag '${GITHUB_REF_NAME}' no encaja con vX.Y.Z ni vX.Y.Z-rc.N; no se publica nada."
+              exit 1
+            fi
+          elif [ "${GITHUB_REF_TYPE}" = "branch" ] && { [ "${GITHUB_REF_NAME}" = "main" ] || [ "${GITHUB_REF_NAME}" = "develop" ]; }; then
+            version="develop"
+            tags="${IMAGE_NAME}:develop"$'\n'"${IMAGE_NAME}:sha-${sha7}"
+            branch="${GITHUB_REF_NAME}"
+          else
+            echo "::error::La ref '${GITHUB_REF}' no publica imagen: solo main, develop o tags vX.Y.Z[-rc.N]."
+            exit 1
+          fi
+          echo "Etiquetas a publicar:"
+          echo "${tags}"
+          {
+            echo "publish=true"
+            echo "version=${version}"
+            echo "branch=${branch}"
+            echo "tags<<EOF"
+            echo "${tags}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       # Workaround: https://github.com/docker/build-push-action/issues/461
       - name: Setup Docker buildx
+        if: steps.tags.outputs.publish == 'true'
         uses: docker/setup-buildx-action@v4
 
-      # Login against a Docker registry except on PR
       # https://github.com/docker/login-action
-      - name: Log into registry ${{ env.REGISTRY }}
-        if: github.event_name != 'pull_request'
+      - name: Log into Docker Hub
+        if: steps.tags.outputs.publish == 'true'
         uses: docker/login-action@v4
         with:
-          #registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Extract metadata (tags, labels) for Docker
-      # https://github.com/docker/metadata-action
-      - name: Extract Docker metadata
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: | 
-            ${{ env.IMAGE_NAME }}
-          tags: |
-            type=pep440,pattern={{version}},event=tag
-            type=ref,event=branch
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/master' }}
-
       - name: Fecha de compilación
         id: build-date
+        if: steps.tags.outputs.publish == 'true'
         run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-      # Build and push Docker image with Buildx (don't push on PR)
       # https://github.com/docker/build-push-action
       - name: Build and push Docker image
+        if: steps.tags.outputs.publish == 'true'
         id: build-and-push
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
             GIT_COMMIT=${{ github.sha }}
-            OPENECOE_VERSION=${{ github.ref_name }}
+            OPENECOE_VERSION=${{ steps.tags.outputs.version }}
             OPENECOE_BUILD_DATE=${{ steps.build-date.outputs.date }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
   one_for_all:
-    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
+    if: github.event_name != 'pull_request' && needs.docker.outputs.publish == 'true'
     needs: docker
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
-      BRANCH: ${{ github.ref_name }}
+      VERSION: ${{ needs.docker.outputs.version }}
+      BRANCH: ${{ needs.docker.outputs.branch }}
     steps:
-      - name: Dispatch one-for-all build
-        run: |
-          org="openECOE"
-          repo="docker"
-          workflow_id="build-one-for-all.yml"
-          branch="${{ env.BRANCH }}"
+      - name: Token de la GitHub App
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: openECOE
+          repositories: openECOE-release
 
-          curl -L \
+      - name: Dispatch one-for-all build
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          org="openECOE"
+          repo="openECOE-release"
+          workflow_id="build-one-for-all.yml"
+
+          curl -L --fail-with-body \
           -X POST \
-          -H "Authorization: Bearer ${{ secrets.WORKFLOW_TOKEN}}" \
+          -H "Authorization: Bearer ${APP_TOKEN}" \
           -H "Accept: application/vnd.github.v3+json" \
           -H "X-GitHub-Api-Version: 2022-11-28" \
-          https://api.github.com/repos/${org}/${repo}/actions/workflows/${workflow_id}/dispatches \
-          -d '{
-            "ref": "'${branch}'"
-          }'
+          "https://api.github.com/repos/${org}/${repo}/actions/workflows/${workflow_id}/dispatches" \
+          -d '{"ref": "'"${BRANCH}"'", "inputs": {"version": "'"${VERSION}"'"}}'

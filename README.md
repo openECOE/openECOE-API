@@ -26,7 +26,7 @@ La imagen Docker (`openecoe/api`, Python 3.15 sobre Debian 13, sin root) tiene t
 | Trabajos en segundo plano | `flask rq worker` |
 
 Antes del API: `.docker/deploy/alembic.sh` (migraciones) y `.docker/deploy/first-run.sh` (organización y usuario
-inicial). La imagen `openecoe/one-for-all` (repositorio [docker](https://github.com/openECOE/docker)) los lanza todos
+inicial). La imagen `openecoe/one-for-all` (repositorio [openECOE-release](https://github.com/openECOE/openECOE-release)) los lanza todos
 juntos con nginx delante.
 
 ## Contraseñas y claves de los ficheros compose
