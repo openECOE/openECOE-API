@@ -8,6 +8,12 @@ API = "/backend/api/v1"
 
 
 def _auth(email):
+    # El contexto de app es de sesión: la identidad de Flask-Principal queda en `g`
+    # y se reutilizaría en la petición siguiente aunque cambie el usuario.
+    from flask import g
+
+    for clave in ("_login_user", "identity"):
+        g.pop(clave, None)
     token = base64.b64encode(f"{email}:{PASSWORD}".encode()).decode()
     return {"Authorization": f"Basic {token}"}
 
