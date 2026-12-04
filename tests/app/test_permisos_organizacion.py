@@ -508,12 +508,10 @@ class TestPermisosOrganizacion:
         assert db.session.get(Area, area.id).id_ecoe == datos["ecoe_a"].id
 
     def test_rol_no_se_cambia_a_superadmin_ni_a_usuario_de_otra_organizacion(self, datos):
-        from app.model import db
-        from app.model.User import Role, RoleType
+        from app.model.User import Role
 
-        rol = Role(id_user=datos["eval_a"].id, name=RoleType.EVAL)
-        db.session.add(rol)
-        db.session.commit()
+        # `eval_a` ya tiene el rol `evaluator` desde el fixture
+        rol = Role.query.filter_by(id_user=datos["eval_a"].id).first()
         h = _auth(datos["admin_a"].email)
         assert self.client.patch(f"{API}/roles/{rol.id}", json={"name": "superadmin"}, headers=h).status_code == 403
         r = self.client.patch(f"{API}/roles/{rol.id}",
