@@ -42,7 +42,7 @@ class OrganizationResource(OpenECOEResource):
         natural_key = 'name'
 
         permissions = {
-            'read': ['update', 'read', 'yes'],
+            'read': ['read', 'manage', RoleType.SUPERADMIN],
             'create': 'delete',
             'update': ['manage', 'delete'],
             'delete': RoleType.SUPERADMIN,
@@ -55,7 +55,7 @@ class OrganizationResource(OpenECOEResource):
     def get_csv_asinc_org(self, organization) -> fields.List(fields.Inline(JobResource)):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(organization)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         item = self.manager.read(organization.id)
@@ -70,7 +70,7 @@ class OrganizationResource(OpenECOEResource):
     def gen_csv_asinc_org(self, organization) -> fields.Inline(JobResource):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(organization)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         _identidad = str(auth.current_user.id)
