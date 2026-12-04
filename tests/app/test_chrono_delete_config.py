@@ -4,6 +4,12 @@ from chrono import chrono_app
 from chrono.classes import Manager, Status
 
 
+def _signed(method, path, body=b"", tfc="tok"):
+    from configs.chrono_signature import CHRONO_KEY_HEADER, sign_request
+
+    return {"tfc": tfc, CHRONO_KEY_HEADER: sign_request(chrono_app.config["SECRET_KEY"], method, path, body)}
+
+
 class DummyChrono:
     def __init__(self, state):
         self.state = state
@@ -43,7 +49,7 @@ def test_delete_waits_for_finishing_threads_after_abort(tmp_path, monkeypatch):
     ecoe = DummyEcoe(1, [DummyRound(1, Status.FINISHED)], [_finishing_thread(0.3)])
     client = _setup(tmp_path, monkeypatch, ecoe)
 
-    r = client.delete("/1", headers={"tfc": "tok"})
+    r = client.delete("/1", headers=_signed("DELETE", "/1"))
 
     assert r.status_code == 200
     assert Manager.find_ecoe(1) is None
@@ -54,7 +60,7 @@ def test_delete_conflict_with_running_round(tmp_path, monkeypatch):
     ecoe = DummyEcoe(2, [DummyRound(1, Status.RUNNING)])
     client = _setup(tmp_path, monkeypatch, ecoe)
 
-    assert client.delete("/2", headers={"tfc": "tok"}).status_code == 409
+    assert client.delete("/2", headers=_signed("DELETE", "/2")).status_code == 409
     assert Manager.find_ecoe(2) is ecoe
 
 
@@ -62,7 +68,7 @@ def test_delete_conflict_with_paused_round(tmp_path, monkeypatch):
     ecoe = DummyEcoe(3, [DummyRound(1, Status.PAUSED)])
     client = _setup(tmp_path, monkeypatch, ecoe)
 
-    assert client.delete("/3", headers={"tfc": "tok"}).status_code == 409
+    assert client.delete("/3", headers=_signed("DELETE", "/3")).status_code == 409
 
 
 def test_delete_conflict_if_threads_do_not_finish(tmp_path, monkeypatch):
@@ -73,6 +79,6 @@ def test_delete_conflict_if_threads_do_not_finish(tmp_path, monkeypatch):
     client = _setup(tmp_path, monkeypatch, ecoe)
 
     try:
-        assert client.delete("/4", headers={"tfc": "tok"}).status_code == 409
+        assert client.delete("/4", headers=_signed("DELETE", "/4")).status_code == 409
     finally:
         t.join()

@@ -47,7 +47,7 @@ class StationResource(EcoeChildResource):
             'create': 'manage',
             'update': 'manage',
             'delete': 'manage',
-            'manage': [PermissionType.MANAGE + ':ecoe', PermissionType.MANAGE, RoleType.ADMIN],
+            'manage': [PermissionType.MANAGE + ':ecoe', PermissionType.MANAGE, RoleType.SUPERADMIN],
             'evaluate': [PermissionType.EVALUATE + ':ecoe', PermissionType.EVALUATE, 'manage']
         }
     
@@ -62,7 +62,7 @@ class StationResource(EcoeChildResource):
     @ItemRoute.GET("/export", rel="exportItem", description="export all ECOE data to file")
     def export(self, station):
         object_permissions = self.manager.get_permissions_for_item(station)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         station = self.manager.read(station.id)
@@ -141,7 +141,7 @@ def on_before_create_permission(sender, item):
         station = StationResource.manager.read(item.id_object)
         has_read_permission = False
         for permission in item.user.permissions:
-            if permission.id_object is station.id_ecoe and permission.name == 'read' and permission.object == 'ecoes':
+            if permission.id_object == station.id_ecoe and permission.name == 'read' and permission.object == 'ecoes':
                 has_read_permission = True
         
         if not has_read_permission:

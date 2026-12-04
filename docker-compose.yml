@@ -53,8 +53,6 @@ services:
   chrono:
     image: openecoe/api:latest
     command: ["gunicorn", "-c", "configs/gunicorn_conf.py", "-w", "1", "--threads", "100", "--bind", "0.0.0.0:5001", "openecoe-chrono:app"]
-    ports:
-      - 5001:5001
     environment: *api-env
     depends_on:
       - api

@@ -1,10 +1,35 @@
 from . import socketio, chrono_app
-from .classes import Manager, Status
+from .classes import Manager, Status, validate_config
+from configs.chrono_signature import CHRONO_KEY_HEADER, sign_request
+import hmac
 import json
 import time
 
-from flask import render_template, request
+from flask import request
 from functools import wraps
+
+
+def _safe_equals(a, b):
+    """Comparación en tiempo constante de dos cadenas (False si alguna no es texto o está vacía)."""
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return False
+    return hmac.compare_digest(a.encode('utf-8'), b.encode('utf-8'))
+
+
+def requires_signature(f):
+    """Exige la cabecera X-Chrono-Key: HMAC-SHA256(SECRET_KEY, método + ruta + cuerpo). Si falla, 401 sin tocar nada."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        secret = chrono_app.config.get('SECRET_KEY')
+        if not secret:
+            chrono_app.logger.warning('SECRET_KEY vacío: se rechazan las llamadas de control al cronómetro')
+            return 'Not authorized', 401
+        expected = sign_request(secret, request.method, request.path, request.get_data())
+        if not _safe_equals(request.headers.get(CHRONO_KEY_HEADER), expected):
+            return 'Not authorized', 401
+        return f(*args, **kwargs)
+
+    return decorated
 
 
 def requires_tfc(f):
@@ -23,17 +48,8 @@ def requires_tfc(f):
     return decorated
 
 
-@chrono_app.route('/<int:station_id>/<int:round_id>')
-def index(station_id, round_id):
-    return render_template('index.html', station_id=station_id, round_id=round_id)
-
-
-@chrono_app.route('/admin')
-def admin():
-    return render_template('admin.html', ecoes=chrono_app.ecoes)
-
-
 @chrono_app.route('/abort/<int:ecoe_id>', methods=['POST'])
+@requires_signature
 @requires_tfc
 def abort_all(ecoe_id):
     ecoe = Manager.find_ecoe(ecoe_id)
@@ -66,6 +82,7 @@ def manage_chronos(active, ecoe_id, round_id):
 
 @chrono_app.route('/pause/<int:ecoe_id>', methods=['POST'])
 @chrono_app.route('/pause/<int:ecoe_id>/<int:round_id>', methods=['POST'])
+@requires_signature
 @requires_tfc
 def pause_chronos(ecoe_id, round_id=None):
     manage_chronos(active=False, ecoe_id=ecoe_id, round_id=round_id)
@@ -74,6 +91,7 @@ def pause_chronos(ecoe_id, round_id=None):
 
 @chrono_app.route('/play/<int:ecoe_id>', methods=['POST'])
 @chrono_app.route('/play/<int:ecoe_id>/<int:round_id>', methods=['POST'])
+@requires_signature
 @requires_tfc
 def play_chronos(ecoe_id, round_id=None):
     manage_chronos(active=True, ecoe_id=ecoe_id, round_id=round_id)
@@ -105,22 +123,29 @@ def reconcile_orphan_runtime(ecoe_id):
 
 
 @chrono_app.route('/load', methods=['POST'])
+@requires_signature
 def load_configuration():
-    config = request.get_json()
-    if 'ecoe' in config:
-        ecoe_id = config['ecoe']['id']
+    config = request.get_json(silent=True)
 
-        reconcile_orphan_runtime(ecoe_id)
+    # Primero se valida todo: hasta entonces no se borra ni se cambia nada.
+    error = validate_config(config)
+    if error is not None:
+        return 'Config error: %s' % error, 400
 
-        if not has_threads_alive(ecoe_id):
+    ecoe_id = config['ecoe']['id']
 
-            Manager.create_config(config)
+    if Manager.find_round_conflict(ecoe_id, [r['id'] for r in config['rounds']]) is not None:
+        return 'Alguna ronda ya pertenece a otra ECOE cargada', 409
 
-            return 'OK', 200
-        else:
-            return 'No cargado porque los cronos ya están iniciados', 409
-    else:
-        return 'Config error', 500
+    reconcile_orphan_runtime(ecoe_id)
+
+    if has_threads_alive(ecoe_id):
+        return 'No cargado porque los cronos ya están iniciados', 409
+
+    Manager.delete_config(ecoe_id)
+    Manager.create_config(config)
+
+    return 'OK', 200
 
 
 DELETE_JOIN_TIMEOUT = 3  # segundos, en total, esperando a los hilos que están terminando
@@ -145,6 +170,7 @@ def wait_threads_finish(ecoe, timeout=None):
 
 
 @chrono_app.route('/<int:ecoe_id>', methods=['DELETE'])
+@requires_signature
 @requires_tfc
 def delete_configuration(ecoe_id):
     reconcile_orphan_runtime(ecoe_id)
@@ -161,6 +187,7 @@ def delete_configuration(ecoe_id):
 
 
 @chrono_app.route('/start/<int:ecoe_id>', methods=['POST'])
+@requires_signature
 @requires_tfc
 def start_chronos(ecoe_id):
     reconcile_orphan_runtime(ecoe_id)
@@ -185,8 +212,7 @@ def check_tfc(tfc, ecoe_id):
 
     if ecoe is None:
         return False
-    else:
-        return tfc == ecoe.tfc
+    return _safe_equals(tfc, ecoe.tfc)
 
 
 @chrono_app.route('/configurations')
@@ -202,6 +228,7 @@ def get_configurations(ecoe_id=None):
     return json.dumps(configs), 200
 
 @chrono_app.route('/loop/<int:ecoe_id>', methods=['POST'])
+@requires_signature
 @requires_tfc
 def play_chrono_on_loop(ecoe_id=None):
     ecoe = Manager.find_ecoe(ecoe_id)

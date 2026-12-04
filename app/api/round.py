@@ -18,6 +18,7 @@ from flask_potion import fields
 from flask_potion.routes import Relation, ItemRoute
 from app.model.Round import Round
 from app.api.ecoe import EcoeChildResource
+from werkzeug.exceptions import Forbidden
 
 
 class RoundResource(EcoeChildResource):
@@ -33,8 +34,14 @@ class RoundResource(EcoeChildResource):
 
     @ItemRoute.POST('/play')
     def chrono_play(self, round) -> fields.String():
+        self._require_manage(round)
         return round.ecoe.play(round.id)
 
     @ItemRoute.POST('/pause')
     def chrono_pause(self, round) -> fields.String():
+        self._require_manage(round)
         return round.ecoe.pause(round.id)
+
+    def _require_manage(self, round):
+        if self.manager.get_permissions_for_item(round).get("manage") is not True:
+            raise Forbidden
