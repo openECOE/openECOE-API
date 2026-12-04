@@ -82,7 +82,7 @@ class _MainManager(principals(SQLAlchemyManager)):
         old = list(getattr(current, key, None) or []) if current is not None else []
         changed = [x for x in new if x not in old] + [x for x in old if x not in new]
         for element in changed:
-            if field.items.target.manager.get_permissions_for_item(element).get(needed) is not True:
+            if field.container.target.manager.get_permissions_for_item(element).get(needed) is not True:
                 raise Forbidden()
 
     def create(self, properties, commit=True):
