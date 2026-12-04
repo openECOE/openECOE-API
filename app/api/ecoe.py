@@ -659,11 +659,9 @@ def before_update_ecoe(sender, item, changes):
             try:
                 if item.chrono_token:
                     item.delete_config()
-            except ChronoNotFound:
-                pass
-            except BackendConflict as exc:
-                logger.warning(
-                    "Chrono backend conflict while deleting config for ECOE %s on status %s: %s",
+            except (ChronoNotFound, BackendConflict) as exc:
+                current_app.logger.warning(
+                    "No se pudo borrar la configuración del cronómetro de la ECOE %s al pasar a %s: %s",
                     item.id,
                     changes["status"],
                     exc,
