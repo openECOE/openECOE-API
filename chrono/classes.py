@@ -11,6 +11,19 @@ logger = logging.getLogger(__name__)
 # recupera al arrancar. Para no perderlo al reiniciar el contenedor, tiene que ser persistente (por ejemplo, un EFS).
 CHRONO_DIR = os.path.join(os.environ.get('OPENECOE_CHRONO_DIR', '/tmp'), '')
 
+# Límites de la configuración que acepta /load.
+MAX_ROUNDS = 500
+MAX_SCHEDULES = 500
+MAX_EVENTS_PER_SCHEDULE = 20000
+MAX_EVENTS_TOTAL = 100000
+MAX_RERUNS = 1000
+MAX_ID = 2 ** 31 - 1
+MIN_SCHEDULE_DURATION = 1  # segundos
+MAX_SCHEDULE_DURATION = 4 * 60 * 60  # segundos (4 h)
+MAX_TEXT_LENGTH = 5000
+MAX_STATIONS_PER_EVENT = 5000
+
+
 class Status(Enum):
     CREATED = 1
     RUNNING = 2
@@ -20,6 +33,95 @@ class Status(Enum):
 
     def __format__(self, spec):
         return f'{self.name}'
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_id(value):
+    return _is_int(value) and 1 <= value <= MAX_ID
+
+
+def _is_text_or_none(value):
+    return value is None or (isinstance(value, str) and len(value) <= MAX_TEXT_LENGTH)
+
+
+def validate_config(config):
+    """Valida el esquema de la configuración de /load. Devuelve un mensaje de error o None si es válida."""
+    if not isinstance(config, dict):
+        return 'La configuración debe ser un objeto'
+
+    ecoe = config.get('ecoe')
+    if not isinstance(ecoe, dict):
+        return 'Falta ecoe'
+    if not _is_id(ecoe.get('id')):
+        return 'ecoe.id debe ser un entero entre 1 y %d' % MAX_ID
+    if not _is_text_or_none(ecoe.get('name')):
+        return 'ecoe.name debe ser una cadena o nulo'
+    if not _is_text_or_none(ecoe.get('organization_name')):
+        return 'ecoe.organization_name no es válido'
+    for key in ('organization', 'time_start'):
+        if key not in ecoe:
+            return 'Falta ecoe.%s' % key
+    organization = ecoe['organization']
+    if not (organization is None or _is_int(organization) or _is_text_or_none(organization)):
+        return 'ecoe.organization no es válido'
+    if not _is_text_or_none(ecoe['time_start']):
+        return 'ecoe.time_start no es válido'
+
+    tfc = config.get('tfc')
+    if not isinstance(tfc, str) or not tfc:
+        return 'tfc debe ser una cadena no vacía'
+
+    rounds = config.get('rounds')
+    if not isinstance(rounds, list) or len(rounds) > MAX_ROUNDS:
+        return 'rounds debe ser una lista de hasta %d rondas' % MAX_ROUNDS
+    round_ids = set()
+    for r in rounds:
+        if not isinstance(r, dict) or not _is_id(r.get('id')):
+            return 'rounds[].id debe ser un entero entre 1 y %d' % MAX_ID
+        if not _is_text_or_none(r.get('name')):
+            return 'rounds[].name no es válido'
+        if r['id'] in round_ids:
+            return 'rounds[].id repetido'
+        round_ids.add(r['id'])
+
+    schedules = config.get('schedules')
+    if not isinstance(schedules, list) or len(schedules) > MAX_SCHEDULES:
+        return 'schedules debe ser una lista de hasta %d fases' % MAX_SCHEDULES
+    total_events = 0
+    for sch in schedules:
+        if not isinstance(sch, dict):
+            return 'schedules[] debe ser un objeto'
+        duration = sch.get('duration')
+        if not _is_int(duration) or not MIN_SCHEDULE_DURATION <= duration <= MAX_SCHEDULE_DURATION:
+            return 'schedules[].duration fuera de rango'
+        if not _is_text_or_none(sch.get('name')):
+            return 'schedules[].name no es válido'
+        events = sch.get('events')
+        if not isinstance(events, list) or len(events) > MAX_EVENTS_PER_SCHEDULE:
+            return 'schedules[].events debe ser una lista de hasta %d eventos' % MAX_EVENTS_PER_SCHEDULE
+        total_events += len(events)
+        if total_events > MAX_EVENTS_TOTAL:
+            return 'Demasiados eventos (máximo %d)' % MAX_EVENTS_TOTAL
+        for ev in events:
+            if not isinstance(ev, dict):
+                return 'schedules[].events[] debe ser un objeto'
+            if not _is_int(ev.get('t')) or ev['t'] < 0:
+                return 'schedules[].events[].t no es válido'
+            if not _is_text_or_none(ev.get('message')) or not _is_text_or_none(ev.get('sound')):
+                return 'schedules[].events[] message o sound no son válidos'
+            stations = ev.get('stations')
+            if (not isinstance(stations, list) or len(stations) > MAX_STATIONS_PER_EVENT
+                    or not all(_is_int(x) and x >= 0 for x in stations)):
+                return 'schedules[].events[].stations no es válido'
+
+    reruns = config.get('reruns')
+    if not _is_int(reruns) or not 0 <= reruns <= MAX_RERUNS:
+        return 'reruns fuera de rango'
+
+    return None
+
 
 class Manager:
     path = CHRONO_DIR
@@ -169,6 +271,18 @@ class Manager:
 
 
     @staticmethod
+    def find_round_conflict(ecoe_id, round_ids):
+        """Id de ronda que ya pertenece a otra ECOE cargada, o None."""
+        round_ids = set(round_ids)
+        for other in chrono_app.ecoes:
+            if other.id == ecoe_id:
+                continue
+            for e_round in other.rounds:
+                if e_round.id in round_ids:
+                    return e_round.id
+        return None
+
+    @staticmethod
     def find_ecoe(ecoe_id):
         return next((x for x in chrono_app.ecoes if x.id == ecoe_id), None)
 
@@ -176,9 +290,7 @@ class ECOE:
     def __init__(self, config):
         ecoe_config = config['ecoe']
 
-        # Try to delete previous config
-        Manager.delete_config(ecoe_config['id'])
-
+        # La configuración anterior la borra la ruta /load, una vez validada la nueva.
         self.id = ecoe_config['id']
         self.name = ecoe_config['name']
         self.organization = ecoe_config['organization']

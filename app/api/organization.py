@@ -42,7 +42,7 @@ class OrganizationResource(OpenECOEResource):
         natural_key = 'name'
 
         permissions = {
-            'read': ['update', 'read', 'yes'],
+            'read': ['read', 'manage', RoleType.SUPERADMIN],
             'create': 'delete',
             'update': ['manage', 'delete'],
             'delete': RoleType.SUPERADMIN,

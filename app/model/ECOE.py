@@ -14,6 +14,7 @@
 #      You should have received a copy of the GNU General Public License
 #      along with openECOE-API.  If not, see <https://www.gnu.org/licenses/>.
 import base64
+import json
 import logging
 import os
 from enum import Enum
@@ -25,12 +26,18 @@ from flask_potion.exceptions import BackendConflict, PageNotFound
 from sqlalchemy.dialects import mysql
 from werkzeug.exceptions import BadRequest, Conflict, GatewayTimeout
 from app.model import db
+from configs.chrono_signature import signed_headers
 from app.model.Station import Station
 from app.model.Area import Area
 from app.model.Shift import Shift
 from app.model.Round import Round
 from app.model.Stage import Stage
 from app.model.Organization import Organization
+
+
+def _chrono_headers(method, url, body=b"", headers=None):
+    """Cabeceras de una llamada al cronómetro, con la firma de los bytes exactos que se envían."""
+    return signed_headers(current_app.config.get("SECRET_KEY"), method, url, body, headers)
 
 
 def _chrono_timeout():
@@ -196,20 +203,32 @@ class ECOE(db.Model):
         return config
 
     def load_config(self):
-        self.chrono_token = base64.b64encode(os.urandom(250)).decode("utf-8")[:250]
-        db.session.commit()
+        # El token nuevo vive en una variable local hasta que el cronómetro responde 200: solo entonces se
+        # asigna al objeto y se confirma en la base de datos. Así ninguna excepción lo deja en la sesión.
+        # Si el cronómetro procesó la carga pero la respuesta expiró, el token guardado sigue siendo el
+        # anterior y el cronómetro tiene el nuevo: se resuelve volviendo a publicar.
+        new_token = base64.b64encode(os.urandom(250)).decode("utf-8")[:250]
         config = self.configuration
+        config["tfc"] = new_token
         endpoint = current_app.config["CHRONO_ROUTE"] + "/load"
+        body = json.dumps(config).encode("utf-8")
 
         # sending post request and saving response as response object
         try:
-            r = requests.post(url=endpoint, json=config, timeout=_chrono_timeout())
+            r = requests.post(
+                url=endpoint,
+                data=body,
+                headers=_chrono_headers("POST", endpoint, body, {"Content-Type": "application/json"}),
+                timeout=_chrono_timeout(),
+            )
         except requests.exceptions.Timeout:
             raise ChronoTimeout(url=endpoint)
         except requests.exceptions.ConnectionError:
             raise ChronoNotFound(url=endpoint)
         # extracting response text
         if r.status_code == 200:
+            self.chrono_token = new_token
+            db.session.commit()
             return self.configuration
         else:
             raise BackendConflict(
@@ -227,7 +246,9 @@ class ECOE(db.Model):
         db.session.commit()
         try:
             r = requests.delete(
-                url=endpoint, headers={"tfc": self.chrono_token}, timeout=_chrono_timeout()
+                url=endpoint,
+                headers=_chrono_headers("DELETE", endpoint, b"", {"tfc": self.chrono_token}),
+                timeout=_chrono_timeout(),
             )
         except requests.exceptions.Timeout:
             raise ChronoTimeout(url=endpoint)
@@ -325,11 +346,16 @@ class ECOE(db.Model):
         chrono_route = current_app.config["CHRONO_ROUTE"]
         url = f"{chrono_route}/loop/{self.id}"
 
-        body = dict(loop=loop)
+        body = json.dumps(dict(loop=loop)).encode("utf-8")
         db.session.commit()
         try:
             r = requests.post(
-                url=url, headers={"tfc": self.chrono_token}, json=body, timeout=_chrono_timeout()
+                url=url,
+                data=body,
+                headers=_chrono_headers(
+                    "POST", url, body, {"tfc": self.chrono_token, "Content-Type": "application/json"}
+                ),
+                timeout=_chrono_timeout(),
             )
         except requests.exceptions.Timeout:
             raise ChronoTimeout(url=url)
@@ -359,7 +385,9 @@ class ECOE(db.Model):
         db.session.commit()
         try:
             r = requests.post(
-                url=endpoint, headers={"tfc": self.chrono_token}, timeout=_chrono_timeout()
+                url=endpoint,
+                headers=_chrono_headers("POST", endpoint, b"", {"tfc": self.chrono_token}),
+                timeout=_chrono_timeout(),
             )
         except requests.exceptions.Timeout:
             raise ChronoTimeout(url=endpoint)

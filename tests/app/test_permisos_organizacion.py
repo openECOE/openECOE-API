@@ -101,6 +101,15 @@ def datos(app):
     }
 
 
+def _org_de_usuario_sigue(user_id, id_organization):
+    """La organización del usuario en la base de datos no ha cambiado."""
+    from app.model import db
+    from app.model.User import User
+
+    db.session.expire_all()
+    assert db.session.get(User, user_id).id_organization == id_organization
+
+
 def _roles_de(user_id):
     from app.model.User import Role
 
@@ -198,7 +207,10 @@ class TestPermisosOrganizacion:
     def test_admin_no_crea_ecoe_en_otra_organizacion(self, datos):
         r = self._post(datos["admin_a"], "ecoes", {
             "name": f"X {datos['s']}", "organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}})
-        assert r.status_code == 403
+        assert r.status_code in (403, 404)
+        from app.model.ECOE import ECOE
+
+        assert ECOE.query.filter_by(name=f"X {datos['s']}").count() == 0
 
     def test_ecoe_denegada_no_deja_nada_pendiente(self, datos):
         from app.model.ECOE import ECOE
@@ -206,7 +218,7 @@ class TestPermisosOrganizacion:
         r = self._post(datos["admin_a"], "ecoes", {
             "name": f"Denegada {datos['s']}",
             "organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}})
-        assert r.status_code == 403
+        assert r.status_code in (403, 404)
         assert ECOE.query.filter_by(name=f"Denegada {datos['s']}").count() == 0
         # la sesión sigue sana para la petición siguiente
         assert self.client.get(f"{API}/ecoes", headers=_auth(datos["admin_a"].email)).status_code == 200
@@ -254,13 +266,15 @@ class TestPermisosOrganizacion:
         u = datos["sin_roles"]
         r = self.client.patch(f"{API}/users/{u.id}", json={
             "organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}}, headers=_auth(u.email))
-        assert r.status_code == 403
+        assert r.status_code in (403, 404)
+        _org_de_usuario_sigue(u.id, datos["org_a"].id)
 
     def test_admin_no_mueve_usuario_a_otra_organizacion(self, datos):
         r = self.client.patch(f"{API}/users/{datos['eval_a'].id}", json={
             "organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}},
             headers=_auth(datos["admin_a"].email))
-        assert r.status_code == 403
+        assert r.status_code in (403, 404)
+        _org_de_usuario_sigue(datos["eval_a"].id, datos["org_a"].id)
 
     def test_superadmin_cambia_organizacion_de_usuario(self, datos):
         r = self.client.patch(f"{API}/users/{datos['eval_a'].id}", json={
@@ -464,17 +478,14 @@ class TestPermisosOrganizacion:
         u = datos["sin_roles"]
         r = self.client.post(f"{API}/organizations/{datos['org_b'].id}/users",
                              json={"$ref": f"{API}/users/{u.id}"}, headers=_auth(u.email))
-        assert r.status_code == 403
-        from app.model import db
-        from app.model.User import User
-
-        assert db.session.get(User, u.id).id_organization == datos["org_a"].id
+        assert r.status_code in (403, 404)
+        _org_de_usuario_sigue(u.id, datos["org_a"].id)
 
     def test_admin_no_cambia_organizacion_de_ecoe(self, datos):
         url = f"{API}/ecoes/{datos['ecoe_a'].id}"
         r = self.client.patch(url, json={"organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}},
                               headers=_auth(datos["admin_a"].email))
-        assert r.status_code == 403
+        assert r.status_code in (403, 404)
         from app.model import db
         from app.model.ECOE import ECOE
 
