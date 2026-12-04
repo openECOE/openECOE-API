@@ -27,7 +27,6 @@ from configs import TestConfig
 
 basedir = os.path.abspath(os.path.dirname(__file__))
 ALEMBIC_CONFIG = os.path.join(basedir, "..", "migrations", "alembic.ini")
-pytest_plugins = ["pytest-flask-sqlalchemy"]
 
 
 def apply_migrations():

@@ -25,35 +25,55 @@ def test_create_orga(app):
     assert 'Organization {} created'.format(name) in result.output
 
 
-@pytest.mark.usefixtures('client_class')
+@pytest.fixture
+def org_y_limpieza(app):
+    """Crea una organización y, al acabar, borra ella y el usuario que haya creado la CLI."""
+    from app.model import db
+    from app.model.Organization import Organization
+    from app.model.User import Role, User
+
+    email = 'user@openecoe.es'
+    org = Organization(name='Org Create User')
+    db.session.add(org)
+    db.session.commit()
+
+    yield org, email
+
+    db.session.rollback()
+    for user in User.query.filter_by(email=email).all():
+        Role.query.filter_by(id_user=user.id).delete()
+        db.session.delete(user)
+    db.session.delete(db.session.get(Organization, org.id))
+    db.session.commit()
+
+
 class TestCreateUser:
-    @pytest.fixture(autouse=True)
-    def _init_user_test(self, app, make_organization):
-        self.org = make_organization()
-        self.org.name = 'Org Create User'
-        self.runner = app.test_cli_runner()
-
-        self.email = 'user@openecoe.es'
-        self.password = '1234'
-        self.name = 'User'
-        self.surname = 'Test'
-
     @pytest.mark.parametrize("admin", [True, False])
     @pytest.mark.parametrize("with_org_name", [True, False])
-    def test_create_user(self, db_session, admin, with_org_name):
-        db_session.add(self.org)
-        db_session.commit()
+    def test_create_user(self, app, org_y_limpieza, admin, with_org_name):
+        from app.model import db
+        from app.model.User import Role, RoleType, User
 
-        params = ['--email', self.email, '--password', self.password, '--name', self.name, '--surname', self.surname]
+        org, email = org_y_limpieza
+        runner = app.test_cli_runner()
+        params = ['--email', email, '--password', '1234', '--name', 'User', '--surname', 'Test']
 
         if with_org_name:
-            params += ['--organization_name', self.org.name]
+            params += ['--organization_name', org.name]
         else:
-            params += ['--organization', self.org.id]
+            params += ['--organization', str(org.id)]
 
         params += ['--admin'] if admin else []
 
-        args_ = ['create_user'] + params
-        result = self.runner.invoke(args=args_)
-        assert 'User {} created in organization {}'.format(self.email, self.org.id) in result.output
+        result = runner.invoke(args=['create_user'] + params)
+        assert 'User {} created in organization {}'.format(email, org.id) in result.output
 
+        # La CLI confirma en otra sesión: se cierra la transacción de esta (REPEATABLE READ de MySQL)
+        # para que vea la fila nueva.
+        db.session.rollback()
+        user = User.query.filter_by(email=email).first()
+        assert user is not None
+        assert user.id_organization == org.id
+        roles = {r.name for r in Role.query.filter_by(id_user=user.id)}
+        if admin:
+            assert RoleType.ADMIN in roles
