@@ -642,6 +642,9 @@ def before_create_ecoe(sender, item):
     if not item.user:
         item.user = current_user
 
+    if not is_superadmin() and item.user.id_organization != item.organization.id:
+        forbid()
+
     # Nombre único en la organización (activas y archivadas)
     ECOE.check_unique_name(item.name, item.organization.id)
 

@@ -14,17 +14,60 @@
 #       You should have received a copy of the GNU General Public License
 #       along with openECOE-API.  If not, see <https://www.gnu.org/licenses/>.
 
+from flask import g
 from flask_potion import ModelResource, fields
 from flask_potion.contrib.alchemy import SQLAlchemyManager
 from flask_potion.contrib.principals import principals
+from flask_principal import RoleNeed
 from flask_potion.routes import ItemRoute, Route
 from werkzeug.exceptions import Forbidden
 
 from app.api import export
+from app.model.User import RoleType
 
 class _MainManager(principals(SQLAlchemyManager)):
     """Las rutas ``Relation`` (POST/DELETE) no pasan por ``create``/``update``/``delete``
     ni por sus señales: se exige permiso de modificación sobre los dos extremos."""
+
+    # Campos ToOne que no se comprueban: tienen su propia validación (``user``).
+    SCOPE_EXEMPT_FIELDS = ("user",)
+
+    @staticmethod
+    def _actor_is_superadmin():
+        identity = getattr(g, "identity", None)
+        return identity is not None and RoleNeed(RoleType.SUPERADMIN) in identity.provides
+
+    def _check_scope(self, values, current=None):
+        """Al fijar o cambiar un campo ToOne, el actor necesita ``manage`` sobre el
+        objeto destino (o el permiso que declare ``Meta.relation_scope`` para ese campo;
+        ``None`` = sin comprobación adicional). El superadministrador queda exento."""
+        if self._actor_is_superadmin():
+            return
+        scope = self.resource.meta.get("relation_scope") or {}
+        for name, field in self.resource.schema.fields.items():
+            if not isinstance(field, fields.ToOne) or name in self.SCOPE_EXEMPT_FIELDS:
+                continue
+            key = field.attribute or name
+            if key in self.SCOPE_EXEMPT_FIELDS or key not in values:
+                continue
+            target = values[key]
+            if target is None:
+                continue
+            if current is not None and getattr(current, key, None) == target:
+                continue
+            needed = scope.get(key, scope.get(name, "manage"))
+            if needed is None:
+                continue
+            if field.target.manager.get_permissions_for_item(target).get(needed) is not True:
+                raise Forbidden()
+
+    def create(self, properties, commit=True):
+        self._check_scope(properties)
+        return super().create(properties, commit)
+
+    def update(self, item, changes, *args, **kwargs):
+        self._check_scope(changes, current=item)
+        return super().update(item, changes, *args, **kwargs)
 
     def relation_add(self, item, attribute, target_resource, target_item):
         self._require_update(item, target_resource, target_item)
@@ -36,6 +79,13 @@ class _MainManager(principals(SQLAlchemyManager)):
 
     def _require_update(self, item, target_resource, target_item):
         if not self.can_update_item(item) or not target_resource.manager.can_update_item(target_item):
+            raise Forbidden()
+        # Además, alcance: ``manage`` sobre los dos extremos (el superadministrador, exento).
+        if self._actor_is_superadmin():
+            return
+        if self.get_permissions_for_item(item).get("manage") is not True:
+            raise Forbidden()
+        if target_resource.manager.get_permissions_for_item(target_item).get("manage") is not True:
             raise Forbidden()
 
 

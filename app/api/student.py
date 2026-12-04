@@ -27,6 +27,9 @@ class AnswerResource(OpenECOEResource):
     class Meta:
         name = "answers"
         model = Answer
+        # El evaluador guarda respuestas con ``evaluate`` sobre la estación; estudiante y
+        # pregunta se limitan a lo que ya puede leer.
+        relation_scope = {"station": "evaluate", "student": None, "question": None}
 
         permissions = {
             "read": ["manage:station", "evaluate:station"],

@@ -454,9 +454,9 @@ class TestPermisosOrganizacion:
         rol = self._rol(s.id, "superadmin")
         h = _auth(a.email)
         r = self.client.post(f"{API}/users/{a.id}/roles", json={"$ref": f"{API}/roles/{rol.id}"}, headers=h)
-        assert r.status_code in (403, 404, 405)
+        assert r.status_code == 405  # la relación es de solo lectura
         r = self.client.delete(f"{API}/users/{s.id}/roles/{rol.id}", headers=_auth(a.email))
-        assert r.status_code in (403, 404, 405)
+        assert r.status_code == 404  # la ruta ya no existe
         assert "superadmin" in _roles_de(s.id)
         assert "superadmin" not in _roles_de(a.id)
 
@@ -464,7 +464,7 @@ class TestPermisosOrganizacion:
         u = datos["sin_roles"]
         r = self.client.post(f"{API}/organizations/{datos['org_b'].id}/users",
                              json={"$ref": f"{API}/users/{u.id}"}, headers=_auth(u.email))
-        assert r.status_code in (403, 404, 405)
+        assert r.status_code == 403
         from app.model import db
         from app.model.User import User
 
@@ -539,3 +539,124 @@ class TestPermisosOrganizacion:
         rol = self._rol(u.id, "administrator")
         r = self.client.delete(f"{API}/roles/{rol.id}", headers=_auth(datos["admin_a"].email))
         assert r.status_code == 204
+
+    # --- cambio de padre hacia otra organización (permiso cruzado) ---
+    def _cruzado(self, datos):
+        """admin_a con `read` sobre ecoe_b y `evaluate` sobre est_b (solo lo da el superadmin)."""
+        from app.model import db
+        from app.model.User import Permission
+
+        a = datos["admin_a"]
+        db.session.add(Permission(id_user=a.id, name="read", id_object=datos["ecoe_b"].id, object="ecoes"))
+        db.session.add(Permission(id_user=a.id, name="evaluate", id_object=datos["est_b"].id, object="stations"))
+        db.session.commit()
+
+    def _area(self, ecoe_id):
+        from app.model import db
+        from app.model.Area import Area
+
+        area = Area(id_ecoe=ecoe_id, name="A", code="1")
+        db.session.add(area)
+        db.session.commit()
+        return area
+
+    def test_area_no_pasa_a_ecoe_de_otra_organizacion_con_permiso_cruzado(self, datos):
+        from app.model import db
+        from app.model.Area import Area
+
+        self._cruzado(datos)
+        area = self._area(datos["ecoe_a"].id)
+        r = self.client.patch(f"{API}/areas/{area.id}",
+                              json={"ecoe": {"$ref": f"{API}/ecoes/{datos['ecoe_b'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 403
+        db.session.expire_all()
+        assert db.session.get(Area, area.id).id_ecoe == datos["ecoe_a"].id
+
+    def test_estacion_y_pregunta_no_pasan_a_otra_organizacion_con_permiso_cruzado(self, datos):
+        from app.model import db
+        from app.model.Question import Question
+        from app.model.Station import Station
+
+        self._cruzado(datos)
+        r = self.client.patch(f"{API}/stations/{datos['est_a'].id}",
+                              json={"ecoe": {"$ref": f"{API}/ecoes/{datos['ecoe_b'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 403
+        area = self._area(datos["ecoe_a"].id)
+        q = Question(id_area=area.id, id_station=datos["est_a"].id, order=1, question_schema="{}", max_points=1)
+        db.session.add(q)
+        db.session.commit()
+        r = self.client.patch(f"{API}/questions/{q.id}",
+                              json={"station": {"$ref": f"{API}/stations/{datos['est_b'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 403
+        db.session.expire_all()
+        assert db.session.get(Question, q.id).id_station == datos["est_a"].id
+        assert db.session.get(Station, datos["est_a"].id).id_ecoe == datos["ecoe_a"].id
+
+    def test_relacion_rw_no_mueve_areas_entre_organizaciones(self, datos):
+        from app.model import db
+        from app.model.Area import Area
+
+        self._cruzado(datos)
+        area_a = self._area(datos["ecoe_a"].id)
+        area_b = self._area(datos["ecoe_b"].id)
+        # área de B hacia la ECOE A
+        r = self.client.post(f"{API}/ecoes/{datos['ecoe_a'].id}/areas",
+                             json={"$ref": f"{API}/areas/{area_b.id}"}, headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 403
+        # área de A hacia la ECOE B
+        r = self.client.post(f"{API}/ecoes/{datos['ecoe_b'].id}/areas",
+                             json={"$ref": f"{API}/areas/{area_a.id}"}, headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 403
+        db.session.expire_all()
+        assert db.session.get(Area, area_a.id).id_ecoe == datos["ecoe_a"].id
+        assert db.session.get(Area, area_b.id).id_ecoe == datos["ecoe_b"].id
+
+    def test_evaluador_guarda_respuestas_de_su_estacion(self, datos):
+        from app.model import db
+        from app.model.Question import Question
+        from app.model.Student import Student
+        from app.model.User import Permission
+
+        e = datos["eval_a"]
+        area = self._area(datos["ecoe_a"].id)
+        alumno = Student(id_ecoe=datos["ecoe_a"].id, name="E", surnames="E", dni="1")
+        q = Question(id_area=area.id, id_station=datos["est_a"].id, order=1, question_schema="{}", max_points=1)
+        db.session.add_all([alumno, q])
+        db.session.add(Permission(id_user=e.id, name="read", id_object=datos["ecoe_a"].id, object="ecoes"))
+        db.session.add(Permission(id_user=e.id, name="evaluate", id_object=datos["est_a"].id, object="stations"))
+        db.session.commit()
+        r = self.client.post(f"{API}/answers", json={
+            "station": {"$ref": f"{API}/stations/{datos['est_a'].id}"},
+            "student": {"$ref": f"{API}/students/{alumno.id}"},
+            "question": {"$ref": f"{API}/questions/{q.id}"},
+            "answer_schema": "{}"}, headers=_auth(e.email))
+        assert r.status_code == 200
+
+    def test_admin_crea_area_estacion_y_pregunta_en_su_ecoe(self, datos):
+        from app.model import db
+        from app.model.Question import Block
+
+        ecoe = {"$ref": f"{API}/ecoes/{datos['ecoe_a'].id}"}
+        r = self._post(datos["admin_a"], "areas", {"name": "Nueva", "code": "9", "ecoe": ecoe})
+        assert r.status_code == 200
+        area_id = r.json["$id"] if "$id" in r.json else int(r.json["$uri"].rsplit("/", 1)[1])
+        r = self._post(datos["admin_a"], "stations", {"name": f"Nueva {datos['s']}", "order": 2, "ecoe": ecoe})
+        assert r.status_code == 200
+        bloque = Block(id_station=datos["est_a"].id, name="B", order=1)
+        db.session.add(bloque)
+        db.session.commit()
+        r = self._post(datos["admin_a"], "questions", {
+            "area": {"$ref": f"{API}/areas/{area_id}"},
+            "station": {"$ref": f"{API}/stations/{datos['est_a'].id}"},
+            "block": {"$ref": f"{API}/blocks/{bloque.id}"},
+            "order": 1, "question_schema": "{}", "max_points": 1})
+        assert r.status_code == 200
+
+    def test_ecoe_no_se_crea_con_coordinador_de_otra_organizacion(self, datos):
+        r = self._post(datos["admin_a"], "ecoes", {
+            "name": f"Coord {datos['s']}",
+            "user": {"$ref": f"{API}/users/{datos['admin_b'].id}"}})
+        assert r.status_code in (403, 404)
