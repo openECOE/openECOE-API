@@ -94,6 +94,17 @@ def test_firma_con_secret_vacio_rechaza_siempre(client, monkeypatch):
     assert r.status_code == 401
 
 
+def test_firma_de_una_ruta_no_sirve_para_otra(client):
+    assert _load(client, _config(1, rounds=(11,), tfc="t")).status_code == 200
+    firma_start = sign_request(_secret(), "POST", "/start/1", b"")
+    r = client.post("/pause/1", headers={CHRONO_KEY_HEADER: firma_start, "tfc": "t"})
+    assert r.status_code == 401
+
+
+def test_firma_separa_ruta_y_cuerpo():
+    assert sign_request("k", "POST", "/start/1", b"2") != sign_request("k", "POST", "/start/12", b"")
+
+
 def test_firma_depende_de_metodo_y_ruta():
     assert sign_request("k", "POST", "/start/1") != sign_request("k", "POST", "/start/2")
     assert sign_request("k", "POST", "/start/1") != sign_request("k", "DELETE", "/start/1")
@@ -130,20 +141,35 @@ def test_load_invalido_da_400_y_conserva_la_configuracion(client, tmp_path):
     lambda c: c.update(rounds=[{"id": 0}]),
     lambda c: c.update(rounds=[{"id": "1"}]),
     lambda c: c.update(rounds=[{"id": 5}, {"id": 5}]),
-    lambda c: c.update(rounds=[{"id": i} for i in range(1, 52)]),
+    lambda c: c.update(rounds=[{"id": i} for i in range(1, 502)]),
     lambda c: c["schedules"][0].update(duration=0),
     lambda c: c["schedules"][0].update(duration=4 * 3600 + 1),
-    lambda c: c["schedules"][0].update(events=[{"t": 1, "message": "m", "sound": None, "stations": []}] * 201),
-    lambda c: c.update(schedules=[c["schedules"][0]] * 51),
+    lambda c: c["schedules"][0].update(events=[{"t": 1, "message": "m", "sound": None, "stations": []}] * 20001),
+    lambda c: c.update(schedules=[c["schedules"][0]] * 501),
     lambda c: c.update(reruns=-1),
-    lambda c: c.update(reruns=10 ** 6),
+    lambda c: c.update(reruns=1001),
     lambda c: c["ecoe"].update(id=True),
+    lambda c: c["ecoe"].update(id=2 ** 31),
+    lambda c: c.update(rounds=[{"id": 2 ** 31}]),
+    lambda c: c.update(schedules=[
+        {"name": "E", "duration": 60, "events": [{"t": 1, "message": "m", "sound": None, "stations": []}] * 20000}
+    ] * 6),
 ])
 def test_load_con_esquema_invalido_da_400(client, cambio):
     config = _config()
     cambio(config)
     assert _load(client, config).status_code == 400
     assert Manager.find_ecoe(901) is None
+
+
+def test_load_acepta_textos_nulos(client):
+    config = _config()
+    config["ecoe"]["name"] = None
+    config["ecoe"]["organization_name"] = None
+    config["rounds"][0]["name"] = None
+    config["schedules"][0]["events"][0]["message"] = None
+    config["schedules"][0]["events"][0]["sound"] = None
+    assert _load(client, config).status_code == 200
 
 
 def test_load_acepta_organizacion_y_hora_nulas(client):
@@ -159,6 +185,22 @@ def test_load_con_ronda_de_otra_ecoe_da_409_y_no_cambia_nada(client, tmp_path):
     assert Manager.find_ecoe(902) is None
     assert not _en_disco(tmp_path, 902)
     assert Manager.find_ecoe(901) is not None
+
+
+def test_load_ronda_ajena_deja_intacta_la_ecoe_cargada_y_recargar_la_misma_funciona(client, tmp_path):
+    assert _load(client, _config(901, rounds=(9011,), tfc="uno")).status_code == 200
+    antes = Manager.find_ecoe(901)
+    contenido = (tmp_path / "config_ecoe_901.json").read_text()
+
+    assert _load(client, _config(902, rounds=(9011,), tfc="otro")).status_code == 409
+
+    assert Manager.find_ecoe(901) is antes
+    assert Manager.find_ecoe(902) is None
+    assert (tmp_path / "config_ecoe_901.json").read_text() == contenido
+    assert not _en_disco(tmp_path, 902)
+    # Cargar de nuevo la misma ECOE con la misma ronda es una recarga, no una colisión.
+    assert _load(client, _config(901, rounds=(9011,), tfc="dos")).status_code == 200
+    assert Manager.find_ecoe(901).tfc == "dos"
 
 
 def test_load_valido_reemplaza_la_configuracion_anterior(client):

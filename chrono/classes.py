@@ -12,14 +12,16 @@ logger = logging.getLogger(__name__)
 CHRONO_DIR = os.path.join(os.environ.get('OPENECOE_CHRONO_DIR', '/tmp'), '')
 
 # Límites de la configuración que acepta /load.
-MAX_ROUNDS = 50
-MAX_SCHEDULES = 50
-MAX_EVENTS_PER_SCHEDULE = 200
-MAX_RERUNS = 100
+MAX_ROUNDS = 500
+MAX_SCHEDULES = 500
+MAX_EVENTS_PER_SCHEDULE = 20000
+MAX_EVENTS_TOTAL = 100000
+MAX_RERUNS = 1000
+MAX_ID = 2 ** 31 - 1
 MIN_SCHEDULE_DURATION = 1  # segundos
 MAX_SCHEDULE_DURATION = 4 * 60 * 60  # segundos (4 h)
 MAX_TEXT_LENGTH = 5000
-MAX_STATIONS_PER_EVENT = 500
+MAX_STATIONS_PER_EVENT = 5000
 
 
 class Status(Enum):
@@ -36,6 +38,10 @@ def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _is_id(value):
+    return _is_int(value) and 1 <= value <= MAX_ID
+
+
 def _is_text_or_none(value):
     return value is None or (isinstance(value, str) and len(value) <= MAX_TEXT_LENGTH)
 
@@ -48,10 +54,12 @@ def validate_config(config):
     ecoe = config.get('ecoe')
     if not isinstance(ecoe, dict):
         return 'Falta ecoe'
-    if not _is_int(ecoe.get('id')) or ecoe['id'] <= 0:
-        return 'ecoe.id debe ser un entero positivo'
-    if not isinstance(ecoe.get('name'), str) or len(ecoe['name']) > MAX_TEXT_LENGTH:
-        return 'ecoe.name debe ser una cadena'
+    if not _is_id(ecoe.get('id')):
+        return 'ecoe.id debe ser un entero entre 1 y %d' % MAX_ID
+    if not _is_text_or_none(ecoe.get('name')):
+        return 'ecoe.name debe ser una cadena o nulo'
+    if not _is_text_or_none(ecoe.get('organization_name')):
+        return 'ecoe.organization_name no es válido'
     for key in ('organization', 'time_start'):
         if key not in ecoe:
             return 'Falta ecoe.%s' % key
@@ -70,8 +78,10 @@ def validate_config(config):
         return 'rounds debe ser una lista de hasta %d rondas' % MAX_ROUNDS
     round_ids = set()
     for r in rounds:
-        if not isinstance(r, dict) or not _is_int(r.get('id')) or r['id'] <= 0:
-            return 'rounds[].id debe ser un entero positivo'
+        if not isinstance(r, dict) or not _is_id(r.get('id')):
+            return 'rounds[].id debe ser un entero entre 1 y %d' % MAX_ID
+        if not _is_text_or_none(r.get('name')):
+            return 'rounds[].name no es válido'
         if r['id'] in round_ids:
             return 'rounds[].id repetido'
         round_ids.add(r['id'])
@@ -79,6 +89,7 @@ def validate_config(config):
     schedules = config.get('schedules')
     if not isinstance(schedules, list) or len(schedules) > MAX_SCHEDULES:
         return 'schedules debe ser una lista de hasta %d fases' % MAX_SCHEDULES
+    total_events = 0
     for sch in schedules:
         if not isinstance(sch, dict):
             return 'schedules[] debe ser un objeto'
@@ -90,6 +101,9 @@ def validate_config(config):
         events = sch.get('events')
         if not isinstance(events, list) or len(events) > MAX_EVENTS_PER_SCHEDULE:
             return 'schedules[].events debe ser una lista de hasta %d eventos' % MAX_EVENTS_PER_SCHEDULE
+        total_events += len(events)
+        if total_events > MAX_EVENTS_TOTAL:
+            return 'Demasiados eventos (máximo %d)' % MAX_EVENTS_TOTAL
         for ev in events:
             if not isinstance(ev, dict):
                 return 'schedules[].events[] debe ser un objeto'

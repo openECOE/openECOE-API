@@ -1,6 +1,6 @@
 """Firma de las llamadas de la API al cronómetro (cabecera ``X-Chrono-Key``).
 
-La firma es ``HMAC-SHA256(SECRET_KEY, método + ruta + cuerpo)`` en hexadecimal. La calculan la API (al
+La firma es ``HMAC-SHA256(SECRET_KEY, método + \\n + ruta + \\n + cuerpo)`` en hexadecimal. La calculan la API (al
 llamar) y el cronómetro (al verificar), por eso vive aquí, en un módulo compartido.
 """
 import hashlib
@@ -20,7 +20,8 @@ def _to_bytes(value):
 
 def sign_request(secret, method, path, body=b""):
     """Firma (hexadecimal) de una petición. ``path`` es solo el path (``/load``, ``/start/12``)."""
-    message = _to_bytes(method.upper()) + _to_bytes(path) + _to_bytes(body)
+    # Con separadores, para que ``/start/1`` + cuerpo ``2`` no firme igual que ``/start/12``.
+    message = _to_bytes(method.upper()) + b"\n" + _to_bytes(path) + b"\n" + _to_bytes(body)
     return hmac.new(_to_bytes(secret), message, hashlib.sha256).hexdigest()
 
 

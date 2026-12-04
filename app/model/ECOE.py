@@ -203,10 +203,13 @@ class ECOE(db.Model):
         return config
 
     def load_config(self):
-        # El token nuevo solo se guarda si el cronómetro acepta la carga: si falla, se conserva el anterior.
-        previous_token = self.chrono_token
-        self.chrono_token = base64.b64encode(os.urandom(250)).decode("utf-8")[:250]
+        # El token nuevo vive en una variable local hasta que el cronómetro responde 200: solo entonces se
+        # asigna al objeto y se confirma en la base de datos. Así ninguna excepción lo deja en la sesión.
+        # Si el cronómetro procesó la carga pero la respuesta expiró, el token guardado sigue siendo el
+        # anterior y el cronómetro tiene el nuevo: se resuelve volviendo a publicar.
+        new_token = base64.b64encode(os.urandom(250)).decode("utf-8")[:250]
         config = self.configuration
+        config["tfc"] = new_token
         endpoint = current_app.config["CHRONO_ROUTE"] + "/load"
         body = json.dumps(config).encode("utf-8")
 
@@ -219,17 +222,15 @@ class ECOE(db.Model):
                 timeout=_chrono_timeout(),
             )
         except requests.exceptions.Timeout:
-            self.chrono_token = previous_token
             raise ChronoTimeout(url=endpoint)
         except requests.exceptions.ConnectionError:
-            self.chrono_token = previous_token
             raise ChronoNotFound(url=endpoint)
         # extracting response text
         if r.status_code == 200:
+            self.chrono_token = new_token
             db.session.commit()
             return self.configuration
         else:
-            self.chrono_token = previous_token
             raise BackendConflict(
                 err_chrono={
                     "url": r.url,
