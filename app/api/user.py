@@ -16,7 +16,9 @@
 
 from datetime import datetime
 
+from flask import g
 from flask_login import current_user
+from flask_principal import RoleNeed
 from flask_potion import fields, signals
 from flask_potion.routes import Relation, Route
 from werkzeug.exceptions import Forbidden
@@ -33,34 +35,44 @@ class ForbiddenSuperadmin(Forbidden):
     )
 
 
-def _role_names(user):
-    return {role.name for role in (user.roles or [])}
+def forbid(exc=Forbidden):
+    """Deniega la operación descartando lo que la petición haya dejado pendiente
+    en la sesión (el objeto nuevo puede haberse añadido por una relación inversa)."""
+    db.session.rollback()
+    raise exc
 
 
-def is_superadmin(user):
-    return RoleType.SUPERADMIN in _role_names(user)
+def _has_role(role):
+    # Roles de la identidad cargada al inicio de la petición, no los de
+    # ``current_user.roles``, que ya puede incluir el rol que se está creando.
+    identity = getattr(g, "identity", None)
+    return identity is not None and RoleNeed(role) in identity.provides
 
 
-def is_org_admin(user):
-    return RoleType.ADMIN in _role_names(user)
+def is_superadmin(user=None):
+    return _has_role(RoleType.SUPERADMIN)
+
+
+def is_org_admin(user=None):
+    return _has_role(RoleType.ADMIN)
 
 
 def check_can_manage_user(target_user):
     """Solo el superadministrador actúa sobre usuarios de cualquier organización;
     el administrador, solo sobre los de la suya."""
     if target_user is None:
-        raise Forbidden
+        forbid()
     if is_superadmin(current_user):
         return
     if is_org_admin(current_user) and target_user.id_organization == current_user.id_organization:
         return
-    raise Forbidden
+    forbid()
 
 
 def check_can_change_role(name, user):
     if name == RoleType.SUPERADMIN:
         if not is_superadmin(current_user):
-            raise ForbiddenSuperadmin
+            forbid(ForbiddenSuperadmin)
         return
     check_can_manage_user(user)
 
@@ -150,7 +162,7 @@ class UserResource(OpenECOEResource):
 @signals.before_create.connect_via(UserResource)
 def on_before_create_user(sender, item):
     if item.is_superadmin and not is_superadmin(current_user):
-        raise ForbiddenSuperadmin
+        forbid(ForbiddenSuperadmin)
     item.encode_password(item.password)
     item.registered_on = datetime.now()
 
@@ -166,12 +178,12 @@ def before_update_user(sender, item, changes):
     # Only superadmin can change superadmin
     if "is_superadmin" in changes.keys():
         if not current_user.is_superadmin:
-            raise ForbiddenSuperadmin
+            forbid(ForbiddenSuperadmin)
     # Solo el superadministrador cambia la organización de un usuario
     if "organization" in changes.keys():
         new_org = changes["organization"]
         if getattr(new_org, "id", new_org) != item.id_organization and not is_superadmin(current_user):
-            raise Forbidden
+            forbid()
 
 
 @signals.before_create.connect_via(RoleResource)
@@ -226,9 +238,9 @@ def check_can_change_permission(user, object_name, id_object):
     resolver = _ORG_RESOLVERS.get(object_name)
     # Objeto desconocido: solo el superadministrador.
     if resolver is None or id_object is None:
-        raise Forbidden
+        forbid()
     if resolver(id_object) != current_user.id_organization:
-        raise Forbidden
+        forbid()
 
 
 @signals.before_create.connect_via(PermissionResource)

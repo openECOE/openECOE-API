@@ -112,6 +112,9 @@ class TestPermisosOrganizacion:
         r = self._post(a, "roles", {"name": "superadmin", "user": a.id})
         assert r.status_code == 403
         assert "superadmin" not in _roles_de(a.id)
+        # tampoco puede crear organizaciones
+        r = self._post(a, "organizations", {"name": f"NoDebe {datos['s']}"})
+        assert r.status_code == 403
 
     def test_admin_no_da_superadmin_a_otro(self, datos):
         r = self._post(datos["admin_a"], "roles", {"name": "superadmin", "user": datos["eval_a"].id})
@@ -190,6 +193,17 @@ class TestPermisosOrganizacion:
         r = self._post(datos["admin_a"], "ecoes", {
             "name": f"X {datos['s']}", "organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}})
         assert r.status_code == 403
+
+    def test_ecoe_denegada_no_deja_nada_pendiente(self, datos):
+        from app.model.ECOE import ECOE
+
+        r = self._post(datos["admin_a"], "ecoes", {
+            "name": f"Denegada {datos['s']}",
+            "organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}})
+        assert r.status_code == 403
+        assert ECOE.query.filter_by(name=f"Denegada {datos['s']}").count() == 0
+        # la sesión sigue sana para la petición siguiente
+        assert self.client.get(f"{API}/ecoes", headers=_auth(datos["admin_a"].email)).status_code == 200
 
     def test_admin_crea_ecoe_en_su_organizacion(self, datos):
         r = self._post(datos["admin_a"], "ecoes", {"name": f"Propia {datos['s']}"})

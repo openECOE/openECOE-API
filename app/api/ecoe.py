@@ -26,7 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api import export
 from app.api._mainresource import MainManager, OpenECOEResource
 from app.api.jobs import JobResource
-from app.api.user import RoleType, is_superadmin
+from app.api.user import RoleType, forbid, is_superadmin
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
 from app.model.Area import Area
@@ -628,7 +628,7 @@ def before_create_ecoe(sender, item):
         item.organization = current_user.organization
 
     if not is_superadmin(current_user) and item.organization.id != current_user.id_organization:
-        raise Forbidden("No tienes permisos para crear en esa organización.")
+        forbid(Forbidden("No tienes permisos para crear en esa organización."))
 
     if not item.user:
         item.user = current_user
