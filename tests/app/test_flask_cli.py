@@ -52,7 +52,7 @@ class TestCreateUser:
     @pytest.mark.parametrize("with_org_name", [True, False])
     def test_create_user(self, app, org_y_limpieza, admin, with_org_name):
         from app.model import db
-        from app.model.User import User
+        from app.model.User import Role, RoleType, User
 
         org, email = org_y_limpieza
         runner = app.test_cli_runner()
@@ -68,7 +68,12 @@ class TestCreateUser:
         result = runner.invoke(args=['create_user'] + params)
         assert 'User {} created in organization {}'.format(email, org.id) in result.output
 
-        db.session.expire_all()
+        # La CLI confirma en otra sesión: se cierra la transacción de esta (REPEATABLE READ de MySQL)
+        # para que vea la fila nueva.
+        db.session.rollback()
         user = User.query.filter_by(email=email).first()
         assert user is not None
         assert user.id_organization == org.id
+        roles = {r.name for r in Role.query.filter_by(id_user=user.id)}
+        if admin:
+            assert RoleType.ADMIN in roles
