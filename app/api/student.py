@@ -19,6 +19,9 @@ from flask_potion.routes import ItemRoute, Relation, Route
 
 from app.api._mainresource import OpenECOEResource
 from app.api.ecoe import EcoeChildResource
+from werkzeug.exceptions import BadRequest
+
+from app.model import db
 from app.model.Question import Question
 from app.model.Student import Answer, Student
 
@@ -44,6 +47,29 @@ class AnswerResource(OpenECOEResource):
         question = fields.ToOne("questions")
         student = fields.ToOne("students")
         station = fields.ToOne("stations")
+
+
+def _check_answer_integrity(station, student, question):
+    """La pregunta debe ser de la estación y el estudiante de su ECOE (400 si no)."""
+    if station is None or student is None or question is None:
+        return
+    if question.id_station != station.id or student.id_ecoe != station.id_ecoe:
+        db.session.rollback()
+        raise BadRequest(description="La pregunta o el estudiante no corresponden a la estación")
+
+
+@signals.before_create.connect_via(AnswerResource)
+def before_create_answer(sender, item):
+    _check_answer_integrity(item.station, item.student, item.question)
+
+
+@signals.before_update.connect_via(AnswerResource)
+def before_update_answer(sender, item, changes):
+    _check_answer_integrity(
+        changes.get("station", item.station),
+        changes.get("student", item.student),
+        changes.get("question", item.question),
+    )
 
 
 class StudentResource(EcoeChildResource):

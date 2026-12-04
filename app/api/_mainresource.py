@@ -15,6 +15,7 @@
 #       along with openECOE-API.  If not, see <https://www.gnu.org/licenses/>.
 
 from flask import g
+from flask_login import current_user
 from flask_potion import ModelResource, fields
 from flask_potion.contrib.alchemy import SQLAlchemyManager
 from flask_potion.contrib.principals import principals
@@ -29,11 +30,15 @@ class _MainManager(principals(SQLAlchemyManager)):
     """Las rutas ``Relation`` (POST/DELETE) no pasan por ``create``/``update``/``delete``
     ni por sus señales: se exige permiso de modificación sobre los dos extremos."""
 
-    # Campos ToOne que no se comprueban: tienen su propia validación (``user``).
-    SCOPE_EXEMPT_FIELDS = ("user",)
+    # Campos ``user``: no se exige ``manage`` sobre el usuario destino, sino que sea de la
+    # organización del actor (roles, permisos y ECOE añaden además sus propias validaciones).
+    USER_FIELDS = ("user",)
 
     @staticmethod
     def _actor_is_superadmin():
+        """Superadministrador según la identidad de Flask-Principal cargada al inicio de la
+        petición. Fuera de una petición con identidad (``g.identity`` ausente) devuelve
+        ``False``: el control se aplica entonces sin exención."""
         identity = getattr(g, "identity", None)
         return identity is not None and RoleNeed(RoleType.SUPERADMIN) in identity.provides
 
@@ -45,13 +50,20 @@ class _MainManager(principals(SQLAlchemyManager)):
             return
         scope = self.resource.meta.get("relation_scope") or {}
         for name, field in self.resource.schema.fields.items():
-            if not isinstance(field, fields.ToOne) or name in self.SCOPE_EXEMPT_FIELDS:
-                continue
             key = field.attribute or name
-            if key in self.SCOPE_EXEMPT_FIELDS or key not in values:
+            if isinstance(field, fields.ToMany):
+                self._check_many(field, key, values, current, scope.get(key, scope.get(name, "manage")))
+                continue
+            if not isinstance(field, fields.ToOne) or key not in values:
                 continue
             target = values[key]
             if target is None:
+                continue
+            if key in self.USER_FIELDS:
+                if current is not None and getattr(current, key, None) == target:
+                    continue
+                if target.id_organization != current_user.id_organization:
+                    raise Forbidden()
                 continue
             if current is not None and getattr(current, key, None) == target:
                 continue
@@ -59,6 +71,18 @@ class _MainManager(principals(SQLAlchemyManager)):
             if needed is None:
                 continue
             if field.target.manager.get_permissions_for_item(target).get(needed) is not True:
+                raise Forbidden()
+
+    @staticmethod
+    def _check_many(field, key, values, current, needed):
+        """ToMany escribibles: ``manage`` sobre cada elemento que se añade o se quita."""
+        if key not in values or needed is None:
+            return
+        new = list(values[key] or [])
+        old = list(getattr(current, key, None) or []) if current is not None else []
+        changed = [x for x in new if x not in old] + [x for x in old if x not in new]
+        for element in changed:
+            if field.items.target.manager.get_permissions_for_item(element).get(needed) is not True:
                 raise Forbidden()
 
     def create(self, properties, commit=True):

@@ -660,3 +660,87 @@ class TestPermisosOrganizacion:
             "name": f"Coord {datos['s']}",
             "user": {"$ref": f"{API}/users/{datos['admin_b'].id}"}})
         assert r.status_code in (403, 404)
+
+    # --- ToMany, integridad de respuestas y campos `user` ---
+    def test_hijas_no_arrastran_estacion_de_otra_organizacion(self, datos):
+        from app.model import db
+        from app.model.Station import Station
+
+        self._cruzado(datos)
+        r = self.client.patch(f"{API}/stations/{datos['est_a'].id}",
+                              json={"children_stations": [{"$ref": f"{API}/stations/{datos['est_b'].id}"}]},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 403
+        db.session.expire_all()
+        assert db.session.get(Station, datos["est_b"].id).id_parent_station is None
+
+    def test_admin_pone_estaciones_hijas_en_su_ecoe(self, datos):
+        from app.model import db
+        from app.model.Station import Station
+
+        hija = Station(id_ecoe=datos["ecoe_a"].id, name=f"Hija {datos['s']}", order=2,
+                       id_manager=datos["admin_a"].id)
+        db.session.add(hija)
+        db.session.commit()
+        r = self.client.patch(f"{API}/stations/{datos['est_a'].id}",
+                              json={"children_stations": [{"$ref": f"{API}/stations/{hija.id}"}]},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 200
+        db.session.expire_all()
+        assert db.session.get(Station, hija.id).id_parent_station == datos["est_a"].id
+
+    def _datos_respuesta(self, datos):
+        from app.model import db
+        from app.model.Question import Question
+        from app.model.Station import Station
+        from app.model.Student import Student
+        from app.model.User import Permission
+
+        e = datos["eval_a"]
+        area = self._area(datos["ecoe_a"].id)
+        est2 = Station(id_ecoe=datos["ecoe_a"].id, name=f"Est2 {datos['s']}", order=2,
+                       id_manager=datos["admin_a"].id)
+        alumno = Student(id_ecoe=datos["ecoe_a"].id, name="E", surnames="E", dni="1")
+        db.session.add_all([est2, alumno])
+        db.session.flush()
+        q1 = Question(id_area=area.id, id_station=datos["est_a"].id, order=1, question_schema="{}", max_points=1)
+        q2 = Question(id_area=area.id, id_station=est2.id, order=1, question_schema="{}", max_points=1)
+        db.session.add_all([q1, q2])
+        db.session.add(Permission(id_user=e.id, name="read", id_object=datos["ecoe_a"].id, object="ecoes"))
+        db.session.add(Permission(id_user=e.id, name="evaluate", id_object=datos["est_a"].id, object="stations"))
+        db.session.commit()
+        return est2, alumno, q1, q2
+
+    def _respuesta(self, who, station, alumno, question):
+        return self.client.post(f"{API}/answers", json={
+            "station": {"$ref": f"{API}/stations/{station.id}"},
+            "student": {"$ref": f"{API}/students/{alumno.id}"},
+            "question": {"$ref": f"{API}/questions/{question.id}"},
+            "answer_schema": "{}"}, headers=_auth(who.email))
+
+    def test_respuesta_con_pregunta_de_otra_estacion_se_rechaza(self, datos):
+        from app.model.Student import Answer
+
+        est2, alumno, q1, q2 = self._datos_respuesta(datos)
+        r = self._respuesta(datos["eval_a"], datos["est_a"], alumno, q2)
+        assert r.status_code == 400
+        assert Answer.query.filter_by(id_student=alumno.id).count() == 0
+
+    def test_respuesta_sobre_estacion_sin_evaluate_es_403(self, datos):
+        est2, alumno, q1, q2 = self._datos_respuesta(datos)
+        assert self._respuesta(datos["eval_a"], est2, alumno, q2).status_code == 403
+
+    def test_respuesta_correcta_del_evaluador(self, datos):
+        est2, alumno, q1, q2 = self._datos_respuesta(datos)
+        assert self._respuesta(datos["eval_a"], datos["est_a"], alumno, q1).status_code == 200
+
+    def test_estacion_no_admite_gestor_de_otra_organizacion(self, datos):
+        r = self.client.patch(f"{API}/stations/{datos['est_a'].id}",
+                              json={"user": {"$ref": f"{API}/users/{datos['admin_b'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code in (403, 404)
+        r = self._post(datos["admin_a"], "stations", {
+            "name": f"Gestor {datos['s']}", "order": 2,
+            "ecoe": {"$ref": f"{API}/ecoes/{datos['ecoe_a'].id}"},
+            "user": {"$ref": f"{API}/users/{datos['admin_b'].id}"}})
+        assert r.status_code in (403, 404)
