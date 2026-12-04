@@ -1,7 +1,7 @@
 import json
 
 from chrono import chrono_app
-from chrono.classes import Manager
+from chrono.classes import Manager, Round, Status
 from chrono.routes import reconcile_orphan_runtime
 
 
@@ -36,21 +36,25 @@ def test_reconcile_orphan_runtime_cleans_missing_config(tmp_path, monkeypatch):
     monkeypatch.setattr(Manager, "path", f"{tmp_path}/")
     monkeypatch.setattr(Manager, "file_template", f"{tmp_path}/config_ecoe_%d.json")
 
+    # Ronda real: Round.status_filename y Chrono.stop() son los que borran los ficheros de estado.
+    # (Con un doble cuyo stop() no borra nada, chrono.1.status nunca podría desaparecer.)
+    real_round = Round(1, [], 0)
     round_status_file = tmp_path / "round.1.status"
     chrono_status_file = tmp_path / "chrono.1.status"
+    assert real_round.status_filename == str(round_status_file)
+    assert real_round.chrono.status_filename == str(chrono_status_file)
     round_status_file.write_text(json.dumps({"state": "RUNNING"}), encoding="utf-8")
     chrono_status_file.write_text(json.dumps({"state": "RUNNING"}), encoding="utf-8")
 
-    dummy_round = DummyRound(1, str(round_status_file), str(chrono_status_file))
-    dummy_ecoe = DummyEcoe(10, [dummy_round])
+    dummy_ecoe = DummyEcoe(10, [real_round])
 
     chrono_app.ecoes = [dummy_ecoe]
 
     reconcile_orphan_runtime(10)
 
     assert Manager.find_ecoe(10) is None
-    assert dummy_round.aborted is True
-    assert dummy_round.chrono.stopped is True
+    assert real_round.state == Status.ABORTED
+    assert real_round.chrono.state == Status.FINISHED
     assert not round_status_file.exists()
     assert not chrono_status_file.exists()
 
