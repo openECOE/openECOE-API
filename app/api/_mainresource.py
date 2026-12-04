@@ -40,7 +40,7 @@ class OpenECOEResource(ModelResource):
     def item_export(self, item):
         # Only can export if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(item)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         _filename = self.Meta.name
@@ -53,7 +53,7 @@ class OpenECOEResource(ModelResource):
     def object_export(self):
         # Only can export if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(self)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         _query = self.manager.instances().all()

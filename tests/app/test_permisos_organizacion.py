@@ -264,11 +264,16 @@ class TestPermisosOrganizacion:
 
     # --- hijos de ECOE ---
     def test_admin_no_crea_area_ni_estudiante_en_ecoe_ajena(self, datos):
+        from app.model.Area import Area
+        from app.model.Student import Student
+
         ref = {"$ref": f"{API}/ecoes/{datos['ecoe_b'].id}"}
         r = self._post(datos["admin_a"], "areas", {"name": "A", "code": "1", "ecoe": ref})
-        assert r.status_code == 403
+        assert r.status_code in (403, 404)
         r = self._post(datos["admin_a"], "students", {"name": "E", "surnames": "E", "dni": "1", "ecoe": ref})
-        assert r.status_code == 403
+        assert r.status_code in (403, 404)
+        assert Area.query.filter_by(id_ecoe=datos["ecoe_b"].id).count() == 0
+        assert Student.query.filter_by(id_ecoe=datos["ecoe_b"].id).count() == 0
 
     def test_admin_crea_area_en_su_ecoe(self, datos):
         ref = {"$ref": f"{API}/ecoes/{datos['ecoe_a'].id}"}
@@ -313,3 +318,86 @@ class TestPermisosOrganizacion:
         db.session.commit()
         r = self.client.get(f"{API}/answers", headers=_auth(e.email))
         assert r.status_code == 200 and r.json == []
+
+    # --- cronómetro, exportación y clonado ---
+    def test_evaluador_no_maneja_el_cronometro(self, datos):
+        from app.model import db
+        from app.model.User import Permission
+
+        e = datos["eval_a"]
+        db.session.add(Permission(id_user=e.id, name="read", id_object=datos["ecoe_a"].id, object="ecoes"))
+        db.session.commit()
+        h = _auth(e.email)
+        for accion in ("start", "play", "pause", "abort", "load"):
+            r = self.client.post(f"{API}/ecoes/{datos['ecoe_a'].id}/{accion}", headers=h)
+            assert r.status_code == 403, accion
+        r = self.client.post(f"{API}/ecoes/{datos['ecoe_a'].id}/loop", json={"loop": True}, headers=h)
+        assert r.status_code == 403
+        assert self.client.get(f"{API}/ecoes/{datos['ecoe_a'].id}/configuration", headers=h).status_code == 403
+
+    def test_admin_no_maneja_el_cronometro_de_otra_organizacion(self, datos):
+        h = _auth(datos["admin_a"].email)
+        for accion in ("start", "play", "pause", "abort", "load"):
+            r = self.client.post(f"{API}/ecoes/{datos['ecoe_b'].id}/{accion}", headers=h)
+            assert r.status_code in (403, 404), accion
+
+    def test_admin_no_exporta_ni_clona_ecoe_ajena(self, datos):
+        h = _auth(datos["admin_a"].email)
+        r = self.client.get(f"{API}/ecoes/{datos['ecoe_b'].id}/export", headers=h)
+        assert r.status_code in (403, 404)
+        r = self.client.post(f"{API}/ecoes/{datos['ecoe_b'].id}/clone", headers=h)
+        assert r.status_code in (403, 404)
+
+    def test_evaluador_no_juega_ni_pausa_rondas(self, datos):
+        from app.model import db
+        from app.model.Round import Round
+        from app.model.User import Permission
+
+        e = datos["eval_a"]
+        ronda = Round(id_ecoe=datos["ecoe_a"].id, round_code="R1", description="r")
+        db.session.add(ronda)
+        db.session.add(Permission(id_user=e.id, name="read", id_object=datos["ecoe_a"].id, object="ecoes"))
+        db.session.commit()
+        for accion in ("play", "pause"):
+            r = self.client.post(f"{API}/rounds/{ronda.id}/{accion}", headers=_auth(e.email))
+            assert r.status_code == 403, accion
+
+    # --- respuestas por estudiante ---
+    def test_respuestas_de_estudiante_solo_de_estaciones_evaluables(self, datos):
+        from app.model import db
+        from app.model.Area import Area
+        from app.model.Question import Question
+        from app.model.Station import Station
+        from app.model.Student import Answer, Student
+        from app.model.User import Permission
+
+        e = datos["eval_a"]
+        est2 = Station(id_ecoe=datos["ecoe_a"].id, name=f"Est2 {datos['s']}", order=2,
+                       id_manager=datos["admin_a"].id)
+        area = Area(id_ecoe=datos["ecoe_a"].id, name="A", code="1")
+        alumno = Student(id_ecoe=datos["ecoe_a"].id, name="E", surnames="E", dni="1")
+        db.session.add_all([est2, area, alumno])
+        db.session.flush()
+        for est in (datos["est_a"], est2):
+            q = Question(id_area=area.id, id_station=est.id, order=1, question_schema="{}", max_points=1)
+            db.session.add(q)
+            db.session.flush()
+            db.session.add(Answer(id_station=est.id, id_student=alumno.id, id_question=q.id))
+        db.session.add(Permission(id_user=e.id, name="read", id_object=datos["ecoe_a"].id, object="ecoes"))
+        db.session.add(Permission(id_user=e.id, name="evaluate", id_object=datos["est_a"].id, object="stations"))
+        db.session.commit()
+        h = _auth(e.email)
+
+        r = self.client.get(f"{API}/students/{alumno.id}/answers/all", headers=h)
+        assert r.status_code == 200 and len(r.json) == 1
+        r = self.client.get(f"{API}/students/{alumno.id}/answers/station/{datos['est_a'].id}", headers=h)
+        assert r.status_code == 200 and len(r.json) == 1
+        r = self.client.get(f"{API}/students/{alumno.id}/answers/station/{est2.id}", headers=h)
+        assert r.status_code == 403
+        # el administrador de la organización ve todas
+        r = self.client.get(f"{API}/students/{alumno.id}/answers/all", headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 200 and len(r.json) == 2
+        # y el de otra organización no accede
+        r = self.client.get(f"{API}/students/{alumno.id}/answers/station/{est2.id}",
+                            headers=_auth(datos["admin_b"].email))
+        assert r.status_code in (403, 404)

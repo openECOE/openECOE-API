@@ -56,7 +56,15 @@ class StudentResource(EcoeChildResource):
 
     @ItemRoute.GET("/answers/all", response_schema=AnswerResource.schema)
     def get_all_answers(self, student) -> fields.ToMany(AnswerResource):
-        _answers = student.answers
+        from app.api.station import StationResource
+
+        _permissions = StationResource.manager.get_permissions_for_item
+        _answers = [
+            a for a in student.answers
+            if a.id_station is not None
+            and a.station is not None
+            and _permissions(a.station).get("evaluate") is True
+        ]
 
         headers = {"X-Total-Count": len(_answers)}
 
@@ -69,6 +77,12 @@ class StudentResource(EcoeChildResource):
     def get_all_answers_station(
         self, student, station
     ) -> fields.ToMany(AnswerResource):
+        from app.api.station import StationResource
+        from werkzeug.exceptions import Forbidden
+
+        _station = StationResource.manager.read(station)
+        if StationResource.manager.get_permissions_for_item(_station).get("evaluate") is not True:
+            raise Forbidden
         _answers = (
             Answer.query.join(Question)
             .filter(Question.id_station == station)

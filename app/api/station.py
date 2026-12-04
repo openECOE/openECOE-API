@@ -62,7 +62,7 @@ class StationResource(EcoeChildResource):
     @ItemRoute.GET("/export", rel="exportItem", description="export all ECOE data to file")
     def export(self, station):
         object_permissions = self.manager.get_permissions_for_item(station)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         station = self.manager.read(station.id)

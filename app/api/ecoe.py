@@ -221,7 +221,7 @@ class EcoeResource(OpenECOEResource):
     def export_ecoe(self, ecoe):
         # Only can export if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         return export.book_dict(self.get_ecoe_dict(ecoe), filename=ecoe.name)    
@@ -230,7 +230,7 @@ class EcoeResource(OpenECOEResource):
     def export_ecoes(self):
         # Only can export if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(self)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         _ecoes = self.manager.instances().all()
@@ -251,7 +251,7 @@ class EcoeResource(OpenECOEResource):
     def get_opendata(self, ecoe) -> fields.List(fields.Inline(JobResource)):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         return current_user.jobs.filter_by(
@@ -263,7 +263,7 @@ class EcoeResource(OpenECOEResource):
     def gen_opendata(self, ecoe) -> fields.Inline(JobResource):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
                 
         _job = current_user.launch_job(
@@ -278,7 +278,7 @@ class EcoeResource(OpenECOEResource):
     def get_csv_asinc_ecoe(self, ecoe) -> fields.List(fields.Inline(JobResource)):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         
@@ -289,7 +289,7 @@ class EcoeResource(OpenECOEResource):
     def gen_csv_asinc_ecoe(self, ecoe) -> fields.Inline(JobResource):
         # Only can get data if have manage permissions
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         _job = current_user.launch_job(
@@ -399,26 +399,32 @@ class EcoeResource(OpenECOEResource):
 
     @ItemRoute.GET("/configuration", rel="chronoSchema")
     def configuration(self, ecoe) -> fields.String():
+        self._require_manage(ecoe)
         return ecoe.configuration
 
     @ItemRoute.POST("/start", rel="startChrono")
     def chrono_start(self, ecoe) -> fields.String():
+        self._require_manage(ecoe)
         return ecoe.start()
 
     @ItemRoute.POST("/play", rel="playChrono")
     def chrono_play(self, ecoe) -> fields.String():
+        self._require_manage(ecoe)
         return ecoe.play()
 
     @ItemRoute.POST("/pause", rel="pauseChrono")
     def chrono_pause(self, ecoe) -> fields.String():
+        self._require_manage(ecoe)
         return ecoe.pause()
 
     @ItemRoute.POST("/abort", rel="abortChrono")
     def chrono_abort(self, ecoe) -> fields.String():
+        self._require_manage(ecoe)
         return ecoe.abort()
 
     @ItemRoute.POST("/load", rel="loadChrono")
     def chrono_load(self, ecoe) -> fields.String():
+        self._require_manage(ecoe)
         return ecoe.load_config()
 
     @ItemRoute.POST("/publish", rel="publish")    
@@ -435,6 +441,7 @@ class EcoeResource(OpenECOEResource):
 
     @ItemRoute.POST("/loop", rel="loop")
     def loop(self, ecoe, loop: fields.Boolean()) -> fields.String():
+        self._require_manage(ecoe)
         return ecoe.loop(loop)
 
     @Route.GET("/<int:id>", rel="self", attribute="instance")
@@ -476,7 +483,7 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.POST("/stations/clone")
     def clone_stations(self, ecoe, stations: fields.List(fields.Integer)):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
 
         from app.api.station import StationResource
@@ -485,6 +492,8 @@ class EcoeResource(OpenECOEResource):
         for station in stations:
             try:
                 s = StationResource.manager.read(station)
+                if StationResource.manager.get_permissions_for_item(s).get("manage") is not True:
+                    raise Forbidden
                 stations_to_clone.append(s)
 
                 station_ecoe = ECOE.query.get(s.id_ecoe)
@@ -507,7 +516,7 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.GET("/export", rel="exportItem", description="export data to file")
     def export_ecoe(self, ecoe):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
         
         return ecoe.export()
@@ -515,7 +524,7 @@ class EcoeResource(OpenECOEResource):
     @ItemRoute.POST("/stations/import")
     def import_station(self, ecoe, name: fields.String(), order: fields.Integer(minimum=1), blocks: fields.Any(), children: fields.Any()):
         object_permissions = self.manager.get_permissions_for_item(ecoe)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
         
         station = {
@@ -537,7 +546,7 @@ class EcoeResource(OpenECOEResource):
     @Route.POST("/import", rel="import", description="Import ECOE from file")
     def import_ecoe(self, areas: fields.Any(), stations: fields.Any(), shifts: fields.Any(), rounds: fields.Any(), stages: fields.Any()):
         object_permissions = self.manager.get_permissions_for_item(self)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        if object_permissions.get("manage") is not True:
             raise Forbidden
         
         name = request.args.get("name")
@@ -567,8 +576,8 @@ class EcoeResource(OpenECOEResource):
     
     @ItemRoute.POST("/clone")
     def clone_ecoe(self, ecoe):
-        object_permissions = self.manager.get_permissions_for_item(self)
-        if "manage" in object_permissions and object_permissions["manage"] is not True:
+        object_permissions = self.manager.get_permissions_for_item(ecoe)
+        if object_permissions.get("manage") is not True:
             raise Forbidden
         
         try:
