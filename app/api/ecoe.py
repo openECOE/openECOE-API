@@ -30,7 +30,7 @@ from app.api.user import RoleType
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
 from app.model.Area import Area
-from app.model.ECOE import ECOE, NOMBRE_ECOE_VACIO, ChronoNotFound, ECOEstatus
+from app.model.ECOE import ECOE, NOMBRE_ECOE_VACIO, ChronoNotFound, ChronoTimeout, ECOEstatus
 from app.model.Job import Job
 from app.model.ReportTemplate import ReportTemplate
 from app.model.User import PermissionType
@@ -659,11 +659,23 @@ def before_update_ecoe(sender, item, changes):
             try:
                 if item.chrono_token:
                     item.delete_config()
-            except ChronoNotFound:
-                pass
+            except ChronoTimeout as exc:
+                current_app.logger.warning(
+                    "Timeout al borrar la configuración del cronómetro de la ECOE %s al pasar a %s: %s",
+                    item.id,
+                    changes["status"],
+                    exc,
+                )
+            except ChronoNotFound as exc:
+                current_app.logger.info(
+                    "Cronómetro sin configuración o inaccesible al borrar la de la ECOE %s al pasar a %s: %s",
+                    item.id,
+                    changes["status"],
+                    exc,
+                )
             except BackendConflict as exc:
-                logger.warning(
-                    "Chrono backend conflict while deleting config for ECOE %s on status %s: %s",
+                current_app.logger.warning(
+                    "No se pudo borrar la configuración del cronómetro de la ECOE %s al pasar a %s: %s",
                     item.id,
                     changes["status"],
                     exc,
