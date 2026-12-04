@@ -131,8 +131,10 @@ def has_active_rounds(ecoe):
     return any(r.chrono.state in (Status.RUNNING, Status.PAUSED) for r in ecoe.rounds)
 
 
-def wait_threads_finish(ecoe, timeout=DELETE_JOIN_TIMEOUT):
+def wait_threads_finish(ecoe, timeout=None):
     """Espera (hasta `timeout` s en total) a que acaben los hilos de la ECOE. True si ya no queda ninguno vivo."""
+    if timeout is None:
+        timeout = DELETE_JOIN_TIMEOUT  # se lee aquí para poder cambiarlo en tiempo de ejecución
     deadline = time.monotonic() + timeout
     for t in list(ecoe.threads):
         remaining = deadline - time.monotonic()
