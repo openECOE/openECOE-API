@@ -141,7 +141,7 @@ def on_before_create_permission(sender, item):
         station = StationResource.manager.read(item.id_object)
         has_read_permission = False
         for permission in item.user.permissions:
-            if permission.id_object is station.id_ecoe and permission.name == 'read' and permission.object == 'ecoes':
+            if permission.id_object == station.id_ecoe and permission.name == 'read' and permission.object == 'ecoes':
                 has_read_permission = True
         
         if not has_read_permission:

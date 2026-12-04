@@ -407,3 +407,137 @@ class TestPermisosOrganizacion:
         r = self.client.get(f"{API}/students/{alumno.id}/answers/station/{est2.id}",
                             headers=_auth(datos["admin_b"].email))
         assert r.status_code in (403, 404)
+
+    # --- usuarios superadministradores, relaciones y cambios de organización ---
+    def _rol(self, user_id, nombre):
+        from app.model.User import Role, RoleType
+
+        return Role.query.filter_by(id_user=user_id, name=RoleType(nombre)).first()
+
+    def test_admin_no_modifica_ni_borra_superadmin(self, datos):
+        h = _auth(datos["admin_a"].email)
+        url = f"{API}/users/{datos['superadmin'].id}"
+        assert self.client.patch(url, json={"name": "Otro"}, headers=h).status_code == 403
+        assert self.client.patch(url, json={"password": "hackeada123"}, headers=_auth(datos["admin_a"].email)).status_code == 403
+        assert self.client.delete(url, headers=_auth(datos["admin_a"].email)).status_code == 403
+        from app.model.User import User
+
+        assert User.check_email_password(datos["superadmin"].email, "hackeada123") is None
+        assert User.check_email_password(datos["superadmin"].email, PASSWORD) is not None
+
+    def test_superadmin_modifica_superadmin_y_usuarios(self, datos):
+        r = self.client.patch(f"{API}/users/{datos['superadmin'].id}", json={"name": "Super"},
+                              headers=_auth(datos["superadmin"].email))
+        assert r.status_code == 200
+        r = self.client.patch(f"{API}/users/{datos['eval_b'].id}", json={"name": "Ev"},
+                              headers=_auth(datos["superadmin"].email))
+        assert r.status_code == 200
+
+    def test_admin_no_concede_permiso_sobre_superadmin(self, datos):
+        a = datos["admin_a"]
+        r = self._post(a, "permissions", {"name": "manage", "object": "users",
+                                          "id_object": datos["superadmin"].id, "user": a.id})
+        assert r.status_code == 403
+
+    def test_admin_no_cambia_roles_del_superadmin(self, datos):
+        rol = self._rol(datos["superadmin"].id, "superadmin")
+        r = self.client.patch(f"{API}/roles/{rol.id}", json={"user": {"$ref": f"{API}/users/{datos['admin_a'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code in (403, 404)
+        r = self.client.delete(f"{API}/roles/{rol.id}", headers=_auth(datos["admin_a"].email))
+        assert r.status_code in (403, 404)
+        assert "superadmin" in _roles_de(datos["superadmin"].id)
+        assert "superadmin" not in _roles_de(datos["admin_a"].id)
+
+    def test_relaciones_de_usuario_no_permiten_mover_roles(self, datos):
+        a, s = datos["admin_a"], datos["superadmin"]
+        rol = self._rol(s.id, "superadmin")
+        h = _auth(a.email)
+        r = self.client.post(f"{API}/users/{a.id}/roles", json={"$ref": f"{API}/roles/{rol.id}"}, headers=h)
+        assert r.status_code in (403, 404, 405)
+        r = self.client.delete(f"{API}/users/{s.id}/roles/{rol.id}", headers=_auth(a.email))
+        assert r.status_code in (403, 404, 405)
+        assert "superadmin" in _roles_de(s.id)
+        assert "superadmin" not in _roles_de(a.id)
+
+    def test_relacion_de_organizacion_no_mueve_usuarios(self, datos):
+        u = datos["sin_roles"]
+        r = self.client.post(f"{API}/organizations/{datos['org_b'].id}/users",
+                             json={"$ref": f"{API}/users/{u.id}"}, headers=_auth(u.email))
+        assert r.status_code in (403, 404, 405)
+        from app.model import db
+        from app.model.User import User
+
+        assert db.session.get(User, u.id).id_organization == datos["org_a"].id
+
+    def test_admin_no_cambia_organizacion_de_ecoe(self, datos):
+        url = f"{API}/ecoes/{datos['ecoe_a'].id}"
+        r = self.client.patch(url, json={"organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 403
+        from app.model import db
+        from app.model.ECOE import ECOE
+
+        db.session.expire_all()
+        assert db.session.get(ECOE, datos["ecoe_a"].id).id_organization == datos["org_a"].id
+
+    def test_admin_no_pone_coordinador_de_otra_organizacion(self, datos):
+        r = self.client.patch(f"{API}/ecoes/{datos['ecoe_a'].id}",
+                              json={"user": {"$ref": f"{API}/users/{datos['admin_b'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code in (403, 404)
+
+    def test_superadmin_cambia_organizacion_de_ecoe(self, datos):
+        r = self.client.patch(f"{API}/ecoes/{datos['ecoe_a'].id}",
+                              json={"organization": {"$ref": f"{API}/organizations/{datos['org_b'].id}"}},
+                              headers=_auth(datos["superadmin"].email))
+        assert r.status_code == 200
+
+    def test_area_no_se_mueve_a_ecoe_ajena(self, datos):
+        from app.model import db
+        from app.model.Area import Area
+
+        area = Area(id_ecoe=datos["ecoe_a"].id, name="A", code="1")
+        db.session.add(area)
+        db.session.commit()
+        r = self.client.patch(f"{API}/areas/{area.id}",
+                              json={"ecoe": {"$ref": f"{API}/ecoes/{datos['ecoe_b'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code in (403, 404)
+        db.session.expire_all()
+        assert db.session.get(Area, area.id).id_ecoe == datos["ecoe_a"].id
+
+    def test_rol_no_se_cambia_a_superadmin_ni_a_usuario_de_otra_organizacion(self, datos):
+        from app.model import db
+        from app.model.User import Role, RoleType
+
+        rol = Role(id_user=datos["eval_a"].id, name=RoleType.EVAL)
+        db.session.add(rol)
+        db.session.commit()
+        h = _auth(datos["admin_a"].email)
+        assert self.client.patch(f"{API}/roles/{rol.id}", json={"name": "superadmin"}, headers=h).status_code == 403
+        r = self.client.patch(f"{API}/roles/{rol.id}",
+                              json={"user": {"$ref": f"{API}/users/{datos['eval_b'].id}"}},
+                              headers=_auth(datos["admin_a"].email))
+        assert r.status_code in (403, 404)
+
+    def test_admin_no_borra_permiso_de_usuario_de_otra_organizacion(self, datos):
+        from app.model import db
+        from app.model.User import Permission
+
+        p = Permission(id_user=datos["eval_b"].id, name="read", id_object=datos["ecoe_b"].id, object="ecoes")
+        db.session.add(p)
+        db.session.commit()
+        r = self.client.delete(f"{API}/permissions/{p.id}", headers=_auth(datos["admin_a"].email))
+        assert r.status_code in (403, 404)
+        assert db.session.get(Permission, p.id) is not None
+
+    def test_admin_modifica_usuario_normal_y_gestiona_su_rol_administrator(self, datos):
+        u = datos["sin_roles"]
+        h = _auth(datos["admin_a"].email)
+        assert self.client.patch(f"{API}/users/{u.id}", json={"name": "Nuevo"}, headers=h).status_code == 200
+        r = self._post(datos["admin_a"], "roles", {"name": "administrator", "user": u.id})
+        assert r.status_code == 200
+        rol = self._rol(u.id, "administrator")
+        r = self.client.delete(f"{API}/roles/{rol.id}", headers=_auth(datos["admin_a"].email))
+        assert r.status_code == 204

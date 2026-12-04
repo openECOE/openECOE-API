@@ -636,7 +636,7 @@ def before_create_ecoe(sender, item):
     if not item.organization:
         item.organization = current_user.organization
 
-    if not is_superadmin(current_user) and item.organization.id != current_user.id_organization:
+    if not is_superadmin() and item.organization.id != current_user.id_organization:
         forbid(Forbidden("No tienes permisos para crear en esa organización."))
 
     if not item.user:
@@ -652,6 +652,13 @@ def before_update_ecoe(sender, item, changes):
     # Solo se valida si cambia el nombre: un PATCH que no lo toca no se bloquea
     if "name" in changes and changes["name"] != item.name:
         ECOE.check_unique_name(changes["name"], item.id_organization, exclude_id=item.id)
+
+    if not is_superadmin():
+        if "organization" in changes and getattr(changes["organization"], "id", changes["organization"]) != item.id_organization:
+            forbid()
+        new_user = changes.get("user")
+        if new_user is not None and new_user.id_organization != item.id_organization:
+            forbid()
 
     if "status" in changes.keys():
         if changes["status"] == ECOEstatus.PUBLISHED:

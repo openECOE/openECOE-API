@@ -49,29 +49,36 @@ def _has_role(role):
     return identity is not None and RoleNeed(role) in identity.provides
 
 
-def is_superadmin(user=None):
+def is_superadmin():
     return _has_role(RoleType.SUPERADMIN)
 
 
-def is_org_admin(user=None):
+def is_org_admin():
     return _has_role(RoleType.ADMIN)
 
 
+def is_superadmin_user(user):
+    """El usuario (no el actual) tiene el rol ``superadmin`` o la marca ``is_superadmin``."""
+    return bool(user.is_superadmin) or any(r.name == RoleType.SUPERADMIN for r in user.roles)
+
+
 def check_can_manage_user(target_user):
-    """Solo el superadministrador actúa sobre usuarios de cualquier organización;
-    el administrador, solo sobre los de la suya."""
+    """Solo el superadministrador actúa sobre usuarios de cualquier organización
+    o sobre otros superadministradores; el administrador, solo sobre los de la suya."""
     if target_user is None:
         forbid()
-    if is_superadmin(current_user):
+    if is_superadmin():
         return
-    if is_org_admin(current_user) and target_user.id_organization == current_user.id_organization:
+    if is_superadmin_user(target_user):
+        forbid()
+    if is_org_admin() and target_user.id_organization == current_user.id_organization:
         return
     forbid()
 
 
 def check_can_change_role(name, user):
     if name == RoleType.SUPERADMIN:
-        if not is_superadmin(current_user):
+        if not is_superadmin():
             forbid(ForbiddenSuperadmin)
         return
     check_can_manage_user(user)
@@ -130,9 +137,10 @@ class PermissionResource(OpenECOEResource):
 
 
 class UserResource(OpenECOEResource):
-    roles = Relation(RoleResource)
-    permissions = Relation(PermissionResource)
-    jobs = Relation("jobs")
+    # Solo lectura: añadir o quitar por la relación no pasa por las señales de validación.
+    roles = Relation(RoleResource, io="r")
+    permissions = Relation(PermissionResource, io="r")
+    jobs = Relation("jobs", io="r")
 
     class Meta:
         name = "users"
@@ -161,7 +169,7 @@ class UserResource(OpenECOEResource):
 
 @signals.before_create.connect_via(UserResource)
 def on_before_create_user(sender, item):
-    if item.is_superadmin and not is_superadmin(current_user):
+    if item.is_superadmin and not is_superadmin():
         forbid(ForbiddenSuperadmin)
     item.encode_password(item.password)
     item.registered_on = datetime.now()
@@ -175,15 +183,24 @@ def after_update_user(sender, item, changes):
 
 @signals.before_update.connect_via(UserResource)
 def before_update_user(sender, item, changes):
+    # Un usuario superadministrador solo lo modifica un superadministrador
+    if not is_superadmin() and is_superadmin_user(item):
+        forbid(ForbiddenSuperadmin)
     # Only superadmin can change superadmin
     if "is_superadmin" in changes.keys():
-        if not current_user.is_superadmin:
+        if not is_superadmin():
             forbid(ForbiddenSuperadmin)
     # Solo el superadministrador cambia la organización de un usuario
     if "organization" in changes.keys():
         new_org = changes["organization"]
-        if getattr(new_org, "id", new_org) != item.id_organization and not is_superadmin(current_user):
+        if getattr(new_org, "id", new_org) != item.id_organization and not is_superadmin():
             forbid()
+
+
+@signals.before_delete.connect_via(UserResource)
+def before_delete_user(sender, item):
+    if not is_superadmin() and is_superadmin_user(item):
+        forbid(ForbiddenSuperadmin)
 
 
 @signals.before_create.connect_via(RoleResource)
@@ -232,7 +249,7 @@ _ORG_RESOLVERS = {
 
 
 def check_can_change_permission(user, object_name, id_object):
-    if is_superadmin(current_user):
+    if is_superadmin():
         return
     check_can_manage_user(user)
     resolver = _ORG_RESOLVERS.get(object_name)
@@ -240,6 +257,9 @@ def check_can_change_permission(user, object_name, id_object):
     if resolver is None or id_object is None:
         forbid()
     if resolver(id_object) != current_user.id_organization:
+        forbid()
+    # Tampoco sobre un usuario superadministrador
+    if object_name == "users" and is_superadmin_user(db.session.get(User, id_object)):
         forbid()
 
 

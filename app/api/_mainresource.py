@@ -22,7 +22,24 @@ from werkzeug.exceptions import Forbidden
 
 from app.api import export
 
-MainManager = principals(SQLAlchemyManager)
+class _MainManager(principals(SQLAlchemyManager)):
+    """Las rutas ``Relation`` (POST/DELETE) no pasan por ``create``/``update``/``delete``
+    ni por sus señales: se exige permiso de modificación sobre los dos extremos."""
+
+    def relation_add(self, item, attribute, target_resource, target_item):
+        self._require_update(item, target_resource, target_item)
+        return super().relation_add(item, attribute, target_resource, target_item)
+
+    def relation_remove(self, item, attribute, target_resource, target_item):
+        self._require_update(item, target_resource, target_item)
+        return super().relation_remove(item, attribute, target_resource, target_item)
+
+    def _require_update(self, item, target_resource, target_item):
+        if not self.can_update_item(item) or not target_resource.manager.can_update_item(target_item):
+            raise Forbidden()
+
+
+MainManager = _MainManager
 
 
 class OpenECOEResource(ModelResource):
