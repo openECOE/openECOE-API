@@ -138,8 +138,8 @@ def wait_threads_finish(ecoe, timeout=None):
     deadline = time.monotonic() + timeout
     for t in list(ecoe.threads):
         remaining = deadline - time.monotonic()
-        if remaining > 0 and hasattr(t, 'join'):
-            t.join(remaining)
+        if remaining > 0:
+            t.join(remaining)  # interfaz de threading.Thread (async_mode="threading")
     ecoe.threads = [t for t in ecoe.threads if t.is_alive()]
     return len(ecoe.threads) == 0
 
@@ -151,7 +151,8 @@ def delete_configuration(ecoe_id):
 
     ecoe = Manager.find_ecoe(ecoe_id)
     if ecoe is not None:
-        if has_active_rounds(ecoe) or not wait_threads_finish(ecoe):
+        # Se recomprueba tras la espera: una ronda pudo arrancar mientras tanto.
+        if has_active_rounds(ecoe) or not wait_threads_finish(ecoe) or has_active_rounds(ecoe):
             return 'No eliminado porque los cronos ya están iniciados', 409
 
     Manager.delete_config(ecoe_id)

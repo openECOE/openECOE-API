@@ -28,7 +28,7 @@ def _setup(tmp_path, monkeypatch, ecoe):
     monkeypatch.setattr(Manager, "path", f"{tmp_path}/")
     monkeypatch.setattr(Manager, "file_template", f"{tmp_path}/config_ecoe_%d.json")
     (tmp_path / f"config_ecoe_{ecoe.id}.json").write_text("{}", encoding="utf-8")
-    chrono_app.ecoes = [ecoe]
+    monkeypatch.setattr(chrono_app, "ecoes", [ecoe], raising=False)
     return chrono_app.test_client()
 
 
