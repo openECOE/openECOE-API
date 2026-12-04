@@ -1,6 +1,7 @@
 from . import socketio, chrono_app
-from .classes import Manager
+from .classes import Manager, Status
 import json
+import time
 
 from flask import render_template, request
 from functools import wraps
@@ -122,18 +123,41 @@ def load_configuration():
         return 'Config error', 500
 
 
+DELETE_JOIN_TIMEOUT = 3  # segundos, en total, esperando a los hilos que están terminando
+
+
+def has_active_rounds(ecoe):
+    """Alguna ronda en marcha o en pausa (mismo estado que expone /rounds-status)."""
+    return any(r.chrono.state in (Status.RUNNING, Status.PAUSED) for r in ecoe.rounds)
+
+
+def wait_threads_finish(ecoe, timeout=None):
+    """Espera (hasta `timeout` s en total) a que acaben los hilos de la ECOE. True si ya no queda ninguno vivo."""
+    if timeout is None:
+        timeout = DELETE_JOIN_TIMEOUT  # se lee aquí para poder cambiarlo en tiempo de ejecución
+    deadline = time.monotonic() + timeout
+    for t in list(ecoe.threads):
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            t.join(remaining)  # interfaz de threading.Thread (async_mode="threading")
+    ecoe.threads = [t for t in ecoe.threads if t.is_alive()]
+    return len(ecoe.threads) == 0
+
+
 @chrono_app.route('/<int:ecoe_id>', methods=['DELETE'])
 @requires_tfc
 def delete_configuration(ecoe_id):
     reconcile_orphan_runtime(ecoe_id)
 
-    if not has_threads_alive(ecoe_id):
+    ecoe = Manager.find_ecoe(ecoe_id)
+    if ecoe is not None:
+        # Se recomprueba tras la espera: una ronda pudo arrancar mientras tanto.
+        if has_active_rounds(ecoe) or not wait_threads_finish(ecoe) or has_active_rounds(ecoe):
+            return 'No eliminado porque los cronos ya están iniciados', 409
 
-        Manager.delete_config(ecoe_id)
+    Manager.delete_config(ecoe_id)
 
-        return 'OK', 200
-    else:
-        return 'No eliminado porque los cronos ya están iniciados', 409
+    return 'OK', 200
 
 
 @chrono_app.route('/start/<int:ecoe_id>', methods=['POST'])
