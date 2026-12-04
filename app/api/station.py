@@ -47,7 +47,7 @@ class StationResource(EcoeChildResource):
             'create': 'manage',
             'update': 'manage',
             'delete': 'manage',
-            'manage': [PermissionType.MANAGE + ':ecoe', PermissionType.MANAGE, RoleType.ADMIN],
+            'manage': [PermissionType.MANAGE + ':ecoe', PermissionType.MANAGE, RoleType.SUPERADMIN],
             'evaluate': [PermissionType.EVALUATE + ':ecoe', PermissionType.EVALUATE, 'manage']
         }
     

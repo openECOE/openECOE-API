@@ -33,11 +33,11 @@ class JobResource(OpenECOEResource):
         id_field_class = fields.String
 
         permissions = {
-            'read': ['manage', RoleType.EVAL],
+            'read': 'manage',
             'create': 'manage',
             'update': 'manage',
             'delete': 'manage',
-            'manage': ['manage', RoleType.ADMIN, 'user:user']
+            'manage': ['user:user', 'manage:user', RoleType.SUPERADMIN]
         }
 
         read_only_fields = ['name', 'file', 'created', 'finished', 'complete']

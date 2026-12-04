@@ -29,7 +29,7 @@ class AnswerResource(OpenECOEResource):
         model = Answer
 
         permissions = {
-            "read": "read:station",
+            "read": ["manage:station", "evaluate:station"],
             "create": "manage",
             "update": "manage",
             "delete": "manage",

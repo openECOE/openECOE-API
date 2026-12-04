@@ -22,6 +22,7 @@ from flask_potion.routes import Relation, Route
 from werkzeug.exceptions import Forbidden
 
 from app.api._mainresource import OpenECOEResource
+from app.model import db
 from app.model.User import Permission, PermissionType, Role, RoleType, User
 
 
@@ -30,6 +31,38 @@ class ForbiddenSuperadmin(Forbidden):
         "You don't have the permission to change superadmin permissions. "
         "It is either read-protected or not readable by the server."
     )
+
+
+def _role_names(user):
+    return {role.name for role in (user.roles or [])}
+
+
+def is_superadmin(user):
+    return RoleType.SUPERADMIN in _role_names(user)
+
+
+def is_org_admin(user):
+    return RoleType.ADMIN in _role_names(user)
+
+
+def check_can_manage_user(target_user):
+    """Solo el superadministrador actúa sobre usuarios de cualquier organización;
+    el administrador, solo sobre los de la suya."""
+    if target_user is None:
+        raise Forbidden
+    if is_superadmin(current_user):
+        return
+    if is_org_admin(current_user) and target_user.id_organization == current_user.id_organization:
+        return
+    raise Forbidden
+
+
+def check_can_change_role(name, user):
+    if name == RoleType.SUPERADMIN:
+        if not is_superadmin(current_user):
+            raise ForbiddenSuperadmin
+        return
+    check_can_manage_user(user)
 
 
 class RoleResource(OpenECOEResource):
@@ -50,7 +83,7 @@ class RoleResource(OpenECOEResource):
             "create": "manage",
             "update": "manage",
             "delete": "manage",
-            "manage": ["manage", RoleType.ADMIN],
+            "manage": ["manage:user", RoleType.SUPERADMIN],
         }
 
     class Schema:
@@ -76,7 +109,7 @@ class PermissionResource(OpenECOEResource):
             "create": "manage",
             "update": "manage",
             "delete": "manage",
-            "manage": ["manage", RoleType.ADMIN],
+            "manage": ["manage:user", RoleType.SUPERADMIN],
         }
 
     class Schema:
@@ -99,7 +132,7 @@ class UserResource(OpenECOEResource):
             "create": "manage",
             "update": "manage",
             "delete": "manage",
-            "manage": ["manage", RoleType.ADMIN],
+            "manage": ["manage", "manage:organization", RoleType.SUPERADMIN],
         }
 
     class Schema:
@@ -116,6 +149,8 @@ class UserResource(OpenECOEResource):
 
 @signals.before_create.connect_via(UserResource)
 def on_before_create_user(sender, item):
+    if item.is_superadmin and not is_superadmin(current_user):
+        raise ForbiddenSuperadmin
     item.encode_password(item.password)
     item.registered_on = datetime.now()
 
@@ -132,3 +167,85 @@ def before_update_user(sender, item, changes):
     if "is_superadmin" in changes.keys():
         if not current_user.is_superadmin:
             raise ForbiddenSuperadmin
+    # Solo el superadministrador cambia la organización de un usuario
+    if "organization" in changes.keys():
+        new_org = changes["organization"]
+        if getattr(new_org, "id", new_org) != item.id_organization and not is_superadmin(current_user):
+            raise Forbidden
+
+
+@signals.before_create.connect_via(RoleResource)
+def before_create_role(sender, item):
+    check_can_change_role(item.name, item.user)
+
+
+@signals.before_update.connect_via(RoleResource)
+def before_update_role(sender, item, changes):
+    # Se valida el rol actual y el resultante (nuevo nombre y/o nuevo usuario).
+    check_can_change_role(item.name, item.user)
+    check_can_change_role(changes.get("name", item.name), changes.get("user", item.user))
+
+
+@signals.before_delete.connect_via(RoleResource)
+def before_delete_role(sender, item):
+    check_can_change_role(item.name, item.user)
+
+
+# Modelo de objeto de permiso -> función que devuelve la organización del objeto.
+def _org_of_ecoe(ecoe_id):
+    from app.model.ECOE import ECOE
+
+    ecoe = db.session.get(ECOE, ecoe_id)
+    return ecoe.id_organization if ecoe else None
+
+
+def _org_of_station(station_id):
+    from app.model.Station import Station
+
+    station = db.session.get(Station, station_id)
+    return station.ecoe.id_organization if station and station.ecoe else None
+
+
+def _org_of_user(user_id):
+    user = db.session.get(User, user_id)
+    return user.id_organization if user else None
+
+
+_ORG_RESOLVERS = {
+    "ecoes": _org_of_ecoe,
+    "stations": _org_of_station,
+    "organizations": lambda id_object: id_object,
+    "users": _org_of_user,
+}
+
+
+def check_can_change_permission(user, object_name, id_object):
+    if is_superadmin(current_user):
+        return
+    check_can_manage_user(user)
+    resolver = _ORG_RESOLVERS.get(object_name)
+    # Objeto desconocido: solo el superadministrador.
+    if resolver is None or id_object is None:
+        raise Forbidden
+    if resolver(id_object) != current_user.id_organization:
+        raise Forbidden
+
+
+@signals.before_create.connect_via(PermissionResource)
+def before_create_permission_check(sender, item):
+    check_can_change_permission(item.user, item.object, item.id_object)
+
+
+@signals.before_update.connect_via(PermissionResource)
+def before_update_permission_check(sender, item, changes):
+    check_can_change_permission(item.user, item.object, item.id_object)
+    check_can_change_permission(
+        changes.get("user", item.user),
+        changes.get("object", item.object),
+        changes.get("id_object", item.id_object),
+    )
+
+
+@signals.before_delete.connect_via(PermissionResource)
+def before_delete_permission_check(sender, item):
+    check_can_change_permission(item.user, item.object, item.id_object)

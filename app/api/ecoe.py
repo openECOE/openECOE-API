@@ -26,7 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api import export
 from app.api._mainresource import MainManager, OpenECOEResource
 from app.api.jobs import JobResource
-from app.api.user import RoleType
+from app.api.user import RoleType, is_superadmin
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
 from app.model.Area import Area
@@ -115,7 +115,7 @@ class EcoeChildResource(OpenECOEResource):
             "manage": [
                 PermissionType.MANAGE + ":ecoe",
                 PermissionType.MANAGE,
-                RoleType.ADMIN,
+                RoleType.SUPERADMIN,
             ],
             "evaluate": [
                 PermissionType.EVALUATE + ":ecoe",
@@ -158,10 +158,16 @@ class EcoeResource(OpenECOEResource):
 
         permissions = {
             "read": ["manage", "read", "evaluate"],
-            "create": "update",
-            "update": [RoleType.ADMIN, "manage"],
+            # Puerta por rol; el alcance (organización) se valida en before_create_ecoe.
+            "create": [RoleType.ADMIN, RoleType.SUPERADMIN],
+            "update": "manage",
             "delete": "manage",
-            "manage": [PermissionType.MANAGE, RoleType.SUPERADMIN, "user:user"],
+            "manage": [
+                PermissionType.MANAGE,
+                PermissionType.MANAGE + ":organization",
+                RoleType.SUPERADMIN,
+                "user:user",
+            ],
             "evaluate": [PermissionType.EVALUATE, "manage"],
         }
 
@@ -620,6 +626,9 @@ class EcoeResource(OpenECOEResource):
 def before_create_ecoe(sender, item):
     if not item.organization:
         item.organization = current_user.organization
+
+    if not is_superadmin(current_user) and item.organization.id != current_user.id_organization:
+        raise Forbidden("No tienes permisos para crear en esa organización.")
 
     if not item.user:
         item.user = current_user
