@@ -26,7 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api import export
 from app.api._mainresource import MainManager, OpenECOEResource
 from app.api.jobs import JobResource
-from app.api.user import RoleType, forbid, is_superadmin
+from app.api.user import RoleType, forbid, is_org_admin, is_superadmin
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
 from app.model.Area import Area
@@ -545,10 +545,11 @@ class EcoeResource(OpenECOEResource):
     
     @Route.POST("/import", rel="import", description="Import ECOE from file")
     def import_ecoe(self, areas: fields.Any(), stations: fields.Any(), shifts: fields.Any(), rounds: fields.Any(), stages: fields.Any()):
-        object_permissions = self.manager.get_permissions_for_item(self)
-        if object_permissions.get("manage") is not True:
+        # Ruta de colección: no hay ECOE sobre la que mirar permisos. Importa quien
+        # administra su organización (la ECOE se crea en ella) o el superadministrador.
+        if not (is_org_admin() or is_superadmin()):
             raise Forbidden
-        
+
         name = request.args.get("name")
 
         if not name or not name.strip():
