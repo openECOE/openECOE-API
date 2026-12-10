@@ -497,12 +497,11 @@ class EcoeResource(OpenECOEResource):
     @Route.DELETE("/archive/<int:id>", rel="destroyArchived")
     def destroy_archived(self, id):
         ecoe = self._archivada_para_administrar(id)
-        if ecoe.status != ECOEstatus.ARCHIVED:
-            raise Conflict(description="Solo se puede borrar una ECOE archivada")
-        if borrado_ecoe.hay_trabajo_en_curso(ecoe):
-            raise Conflict(description="La ECOE tiene un trabajo en curso; espera a que termine")
         try:
+            # Estado y trabajos se comprueban dentro, con la fila bloqueada.
             borrado_ecoe.borrar_ecoe(ecoe, current_user)
+        except HTTPException:
+            raise
         except Exception:
             logger.exception("Error al borrar definitivamente la ECOE %s", id)
             raise InternalServerError(description="No se pudo borrar la ECOE; no se ha borrado nada")

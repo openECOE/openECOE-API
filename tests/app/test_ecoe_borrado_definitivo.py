@@ -4,6 +4,7 @@ import os
 import uuid
 
 import pytest
+from sqlalchemy import or_
 
 PASSWORD = "1234567890"
 API = "/backend/api/v1"
@@ -158,6 +159,32 @@ def _filas(ids):
     return resto
 
 
+def _barrido(ids):
+    """Filas que cuelgan de la ECOE en CUALQUIER tabla: por ``id_ecoe`` y por clave foránea a las filas borradas."""
+    from app.model import db
+
+    db.session.expire_all()
+    e = ids["_ecoe_id"]
+    restos = {}
+    for t in db.metadata.sorted_tables:
+        condiciones = []
+        if "id_ecoe" in t.c:
+            condiciones.append(t.c.id_ecoe == e)
+        for fk in t.foreign_keys:
+            borradas = ids.get(fk.column.table.name)
+            if borradas and fk.column.name == "id":
+                condiciones.append(fk.parent.in_(borradas))
+        if t.name == "permission":
+            condiciones.append((t.c.object == "ecoes") & (t.c.id_object == e))
+            condiciones.append((t.c.object == "stations") & t.c.id_object.in_(ids["station"]))
+        if not condiciones:
+            continue
+        n = db.session.execute(t.select().where(or_(*condiciones))).fetchall()
+        if n:
+            restos[t.name] = len(n)
+    return restos
+
+
 def _total(ids):
     return sum(len(v) for k, v in ids.items() if not k.startswith("_"))
 
@@ -218,6 +245,11 @@ def _limpiar_datos(ids_org):
     from app.shared import borrado_ecoe
 
     db.session.rollback()
+    # Para poder borrarlas con el borrado real: archivadas y sin trabajos en curso.
+    ECOE.query.filter(ECOE.id_organization.in_(ids_org)).update({"status": "ARCHIVED"}, synchronize_session=False)
+    ids_u = [u.id for u in User.query.filter(User.id_organization.in_(ids_org))]
+    Job.query.filter(Job.user_id.in_(ids_u)).update({"complete": True}, synchronize_session=False)
+    db.session.commit()
     for ecoe in ECOE.query.filter(ECOE.id_organization.in_(ids_org)).all():
         borrado_ecoe.borrar_ecoe(ecoe, User.query.filter(User.id_organization.in_(ids_org)).first())
     ids_user = [u.id for u in User.query.filter(User.id_organization.in_(ids_org))]
@@ -249,6 +281,8 @@ def test_borrado_completo_y_vecina_intacta(app, datos):
     assert resp.status_code == 204, resp.get_data(as_text=True)
     assert resp.get_data() == b""
     assert _filas(ids) == {}
+    assert _barrido(ids) == {}
+    assert _barrido(vecina) != {}  # el barrido sí ve las filas de la vecina: no es vacuo
     assert sum(_filas(vecina).values()) == _total(vecina)
     assert sum(_filas(otra_org).values()) == _total(otra_org)
 
@@ -359,43 +393,73 @@ def test_nombre_reutilizable(app, datos):
 def test_borra_ficheros(app, datos, archivo):
     ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Ficheros {datos['s']}")
     e = _id_ecoe(ids)
-    propios = [f"grades-ecoe{e}.zip", f"ecoe_{e}_data.csv", f"opendata_{e}.zip"]
+    propios = [f"grades-ecoe{e}.zip", f"ecoe_{e}_data.csv", f"opendata_{e}.zip", f"opendata_{e}.csv"]
     for nombre in propios:
         (archivo / nombre).write_text("x")
     (archivo / f"ecoe-{e}").mkdir()
     (archivo / f"ecoe-{e}" / "grades-x.pdf").write_text("x")
     ajeno = archivo / "grades-ecoe1.zip"
     ajeno.write_text("x")
+    otro_csv = archivo / "opendata_otra.csv"
+    otro_csv.write_text("x")
 
     resp = _borrar(app, datos["admin_a"], e)
 
     assert resp.status_code == 204
-    assert sorted(os.listdir(archivo)) == ["grades-ecoe1.zip"]
-    assert ajeno.exists()
+    assert sorted(os.listdir(archivo)) == ["grades-ecoe1.zip", "opendata_otra.csv"]
 
 
-def test_fichero_que_no_existe_no_es_error(app, datos, archivo):
+def test_fichero_que_no_existe_no_es_error(app, datos, archivo, caplog):
     ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"SinFicheros {datos['s']}")
 
-    assert _borrar(app, datos["admin_a"], _id_ecoe(ids)).status_code == 204
-    assert os.listdir(archivo) == []
-
-
-def test_fallo_al_borrar_ficheros_no_deshace(app, datos, monkeypatch, caplog):
-    from app.model.Job import Job
-
-    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"FalloFichero {datos['s']}")
-
-    def falla(self):
-        raise OSError("disco")
-
-    monkeypatch.setattr(Job, "del_job_file", falla)
     with caplog.at_level(logging.INFO, logger="app.shared.borrado_ecoe"):
-        resp = _borrar(app, datos["admin_a"], _id_ecoe(ids))
+        assert _borrar(app, datos["admin_a"], _id_ecoe(ids)).status_code == 204
+    assert os.listdir(archivo) == []
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_fallo_al_borrar_ficheros_no_deshace_y_va_a_warning(app, datos, archivo, monkeypatch, caplog):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"FalloFichero {datos['s']}")
+    e = _id_ecoe(ids)
+    for nombre in (f"grades-ecoe{e}.zip", f"ecoe_{e}_data.csv", f"opendata_{e}.zip", f"opendata_{e}.csv"):
+        (archivo / nombre).write_text("x")
+    llamadas = []
+
+    def falla(ruta, *a, **k):
+        llamadas.append(ruta)
+        raise PermissionError("disco")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "remove", falla)
+        with caplog.at_level(logging.INFO, logger="app.shared.borrado_ecoe"):
+            resp = _borrar(app, datos["admin_a"], e)
 
     assert resp.status_code == 204
     assert _filas(ids) == {}
-    assert any(r.levelno == logging.WARNING for r in caplog.records)
+    avisos = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    # un aviso por cada fichero que no se pudo borrar, incluidos los de los trabajos
+    assert len(llamadas) >= 4
+    assert any(f"opendata_{e}.zip" in m for m in avisos) and any(f"grades-ecoe{e}.zip" in m for m in avisos)
+
+
+def test_no_borra_fuera_del_directorio_de_archivo(app, datos, archivo, caplog):
+    from app.model import db
+    from app.model.Job import Job
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Fuera {datos['s']}")
+    fuera = archivo.parent / f"fuera-{datos['s']}.txt"
+    fuera.write_text("x")
+    db.session.get(Job, ids["job"][0]).file = f"../{fuera.name}"
+    db.session.commit()
+    try:
+        with caplog.at_level(logging.INFO, logger="app.shared.borrado_ecoe"):
+            resp = _borrar(app, datos["admin_a"], _id_ecoe(ids))
+
+        assert resp.status_code == 204
+        assert fuera.exists()
+        assert any(r.levelno == logging.WARNING and fuera.name in r.getMessage() for r in caplog.records)
+    finally:
+        fuera.unlink()
 
 
 def test_cronometro_se_pide_borrar(app, datos, chrono):
@@ -440,6 +504,8 @@ def test_log_info_con_ecoe_organizacion_y_usuario(app, datos, caplog):
 
 
 def test_todo_o_nada_si_algo_falla(app, datos, monkeypatch, chrono):
+    from app.model import db
+    from app.model.ECOE import ECOE
     from app.shared import borrado_ecoe
 
     ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"TodoNada {datos['s']}", token="tok")
@@ -447,32 +513,120 @@ def test_todo_o_nada_si_algo_falla(app, datos, monkeypatch, chrono):
     def falla(id_ecoe):
         raise RuntimeError("fallo a mitad")
 
-    monkeypatch.setattr(borrado_ecoe, "_borrar_estaciones", falla)
-
-    resp = _borrar(app, datos["admin_a"], _id_ecoe(ids))
+    # `monkeypatch` es el mismo que usa `chrono` (que `datos` necesita): su teardown corre después de la limpieza de
+    # `datos`. Un contexto propio devuelve `_borrar_estaciones` al salir sin deshacer el parche del cronómetro.
+    with monkeypatch.context() as m:
+        m.setattr(borrado_ecoe, "_borrar_estaciones", falla)
+        resp = _borrar(app, datos["admin_a"], _id_ecoe(ids))
 
     assert resp.status_code == 500
     assert sum(_filas(ids).values()) == _total(ids)
     assert chrono["llamadas"] == []
+    assert ECOE.query.get(_id_ecoe(ids)).status.value == "ARCHIVED"
+
+
+def test_carrera_estado_cambia_tras_la_comprobacion_da_409(app, datos, monkeypatch):
+    """La ECOE se restaura justo después de comprobar que estaba archivada: el DELETE final lo detecta."""
     from app.model import db
     from app.model.ECOE import ECOE
+    from app.shared import borrado_ecoe
 
-    assert ECOE.query.get(_id_ecoe(ids)).status.value == "ARCHIVED"
-    monkeypatch.undo()  # el limpiado de `datos` necesita el borrado real
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Carrera {datos['s']}")
+    e = _id_ecoe(ids)
+
+    def comprobacion_con_restauracion(ecoe):
+        db.session.execute(ECOE.__table__.update().where(ECOE.id == e).values(status="DRAFT"))
+
+    with monkeypatch.context() as m:
+        m.setattr(borrado_ecoe, "_comprobar_borrable", comprobacion_con_restauracion)
+        resp = _borrar(app, datos["admin_a"], e)
+
+    assert resp.status_code == 409
+    assert resp.get_json()["message"] == "Solo se puede borrar una ECOE archivada"
+    db.session.expire_all()
+    # nada borrado (la ECOE sigue y sus hijas también); el UPDATE de la simulación también se deshizo
+    assert sum(_filas(ids).values()) == _total(ids)
+    assert ECOE.query.get(e).status.value == "ARCHIVED"
+
+
+def test_restaurada_antes_del_bloqueo_da_409(app, datos, monkeypatch):
+    """Otra petición restaura la ECOE entre la comprobación de la ruta y el bloqueo: se relee con la fila bloqueada."""
+    from app.model import db
+    from app.model.ECOE import ECOE
+    from app.shared import borrado_ecoe
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Restaurada {datos['s']}")
+    e = _id_ecoe(ids)
+    original = borrado_ecoe._bloquear_ecoe
+
+    def restaurar_y_bloquear(id_ecoe):
+        with db.engine.begin() as conn:
+            conn.execute(ECOE.__table__.update().where(ECOE.id == e).values(status="DRAFT"))
+        return original(id_ecoe)
+
+    with monkeypatch.context() as m:
+        m.setattr(borrado_ecoe, "_bloquear_ecoe", restaurar_y_bloquear)
+        resp = _borrar(app, datos["admin_a"], e)
+
+    assert resp.status_code == 409
+    assert resp.get_json()["message"] == "Solo se puede borrar una ECOE archivada"
+    assert sum(_filas(ids).values()) == _total(ids)
 
 
 def test_no_borra_trabajos_enlazados_por_otras(app, datos):
     from app.model import db
+    from app.model.ECOE import ECOE
     from app.model.Job import Job
+    from app.model.Organization import Organization
 
     ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Jobs {datos['s']}")
-    ajeno = Job(id=f"ajeno-{datos['s']}", name="app.jobs.statistics.get_ecoe_data_csv(ecoe_id=1)",
-                description="x", user_id=datos["coordinador"].id, complete=True)
-    db.session.add(ajeno)
+    e = _id_ecoe(ids)
+    otra = _ecoe_completa(datos["org_a"], datos["coordinador"], f"JobsOtra {datos['s']}")
+    u = datos["coordinador"].id
+    s = datos["s"]
+    ajenos = [
+        # enlazados por otra ECOE (reports y csv) y por una organización
+        Job(id=f"ar-{s}", name="x", description="x", user_id=u, complete=True),
+        Job(id=f"ac-{s}", name="x", description="x", user_id=u, complete=True),
+        Job(id=f"ao-{s}", name="x", description="x", user_id=u, complete=True),
+        # nombre con el id como prefijo del de otra ECOE, y con ``_`` donde el nuestro lleva otro carácter
+        Job(id=f"ap-{s}", name=f"app.jobs.ecoe.export_data(id_ecoe={e}0)", description="x", user_id=u, complete=False),
+        Job(id=f"ax-{s}", name=f"app.jobs.ecoe.exportXdata(id_ecoe={e})", description="x", user_id=u, complete=False),
+        Job(id=f"ay-{s}", name=f"app.jobs.statistics.get_ecoe_data_csv(ecoe_id=1{e})", description="x", user_id=u, complete=True),
+    ]
+    db.session.add_all(ajenos)
+    db.session.flush()
+    # La ECOE borrada también enlaza el de la otra ECOE: no debe llevárselo
+    ECOE.query.get(e).id_job_reports = f"ar-{s}"
+    ECOE.query.get(otra["_ecoe_id"]).id_job_reports = f"ar-{s}"
+    ECOE.query.get(otra["_ecoe_id"]).id_job_csv = f"ac-{s}"
+    db.session.query(Organization).filter_by(id=datos["org_a"].id).update({"id_job_csv": f"ao-{s}"})
     db.session.commit()
 
-    assert _borrar(app, datos["admin_a"], _id_ecoe(ids)).status_code == 204
-    assert db.session.get(Job, ajeno.id) is not None
+    assert _borrar(app, datos["admin_a"], e).status_code == 204
+
+    db.session.expire_all()
+    for j in ajenos:
+        assert db.session.get(Job, j.id) is not None, j.id
+    # los propios sí se han ido
+    assert Job.query.filter(Job.id.in_(ids["job"])).count() == 0
+    db.session.query(Organization).filter_by(id=datos["org_a"].id).update({"id_job_csv": None})
+    db.session.commit()
+
+
+def test_estaciones_con_ciclo_se_borran(app, datos):
+    from app.model import db
+    from app.model.Station import Station
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Ciclo {datos['s']}")
+    padre, hija, nieta = ids["station"]
+    db.session.get(Station, padre).id_parent_station = nieta  # padre -> nieta -> hija -> padre
+    db.session.commit()
+
+    resp = _borrar(app, datos["admin_a"], _id_ecoe(ids))
+
+    assert resp.status_code == 204, resp.get_data(as_text=True)
+    assert _filas(ids) == {}
 
 
 # --- exportar archivada ---
