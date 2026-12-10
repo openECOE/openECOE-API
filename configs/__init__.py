@@ -77,6 +77,8 @@ class BaseConfig:
     # Límites del .xlsx de importación: bytes descomprimidos (por defecto, 50 MB) y filas (por defecto, 20000).
     IMPORT_MAX_UNCOMPRESSED_BYTES = int(os.environ.get("OPENECOE_IMPORT_MAX_UNCOMPRESSED_BYTES", str(50 * 1024 * 1024)))
     IMPORT_MAX_ROWS = int(os.environ.get("OPENECOE_IMPORT_MAX_ROWS", "20000"))
+    # Horas tras las que un trabajo sin terminar se da por muerto y no bloquea el borrado de la ECOE (por defecto, 24).
+    JOB_TIMEOUT_HOURS = int(os.environ.get("OPENECOE_JOB_TIMEOUT_HOURS", "24"))
     DEFAULT_TEMPLATE_ROUTE = "template"
     # Cronómetro: en la misma máquina o contenedor (one-for-all) o en otro (OPENECOE_CHRONO_URL).
     CHRONO_ROUTE = os.environ.get("OPENECOE_CHRONO_URL", "http://localhost:5001")
