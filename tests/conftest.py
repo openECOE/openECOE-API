@@ -27,7 +27,6 @@ from configs import TestConfig
 
 basedir = os.path.abspath(os.path.dirname(__file__))
 ALEMBIC_CONFIG = os.path.join(basedir, "..", "migrations", "alembic.ini")
-pytest_plugins = ["pytest-flask-sqlalchemy"]
 
 
 def apply_migrations():
@@ -179,7 +178,12 @@ def app(request):
 def _db(app, request):
     from app.model import db
 
-    db.drop_all()
+    # drop_all() falla por el ciclo organization <-> job <-> user: se borran una a una.
+    with db.engine.begin() as conn:
+        conn.exec_driver_sql("SET FOREIGN_KEY_CHECKS=0")
+        for table in reversed(db.metadata.sorted_tables):
+            conn.exec_driver_sql("DROP TABLE IF EXISTS `%s`" % table.name)
+        conn.exec_driver_sql("SET FOREIGN_KEY_CHECKS=1")
     # apply_migrations()
     db.create_all()
 
@@ -197,9 +201,15 @@ def test_with_admin_user(app):
     from app.auth import login_manager
     from app.model.User import User
 
+    original = login_manager._request_callback
+
     @login_manager.request_loader
     def load_user_from_request(request):
         return User.query.filter_by(email="admin@openecoe.es").first()
+
+    yield
+    # Restaura el cargador original para no dejar autenticados como admin los tests posteriores.
+    login_manager._request_callback = original
 
 
 @pytest.fixture

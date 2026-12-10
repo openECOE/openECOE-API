@@ -1,5 +1,5 @@
+name: openecoe-persistence
 version: '3'
-
 services:
   redis:
     image: redis:latest
@@ -9,11 +9,12 @@ services:
     image: mysql:latest
     ports:
       - 8083:3306
+    # Contraseñas (MYSQL_ROOT_PASSWORD, MYSQL_PASSWORD) desde el .env de la raíz del repo
+    # (ruta relativa a este fichero). Créalo con `make env`.
+    env_file: ../.env
     environment:
-      MYSQL_ROOT_PASSWORD: openecoe_1234
       MYSQL_DATABASE: openECOE_dev
       MYSQL_USER: openecoe
-      MYSQL_PASSWORD: openecoe
     volumes:
       - ./data:/docker-entrypoint-initdb.d
     command: []

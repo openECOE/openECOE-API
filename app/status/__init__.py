@@ -15,9 +15,30 @@
 #      along with openECOE-API.  If not, see <https://www.gnu.org/licenses/>.
 
 from app.model import Organization
-from flask import Blueprint
+import os
+
+from flask import Blueprint, current_app, jsonify
 
 bp = Blueprint('status', __name__)
+
+
+def get_version_info():
+    """Versión, commit y fecha de compilación de la imagen (variables de entorno fijadas en el Dockerfile)."""
+    return {
+        "component": "api",
+        "version": os.environ.get("OPENECOE_VERSION", "develop"),
+        "commit": os.environ.get("OPENECOE_COMMIT", "-"),
+        "build_date": os.environ.get("OPENECOE_BUILD_DATE", "-"),
+    }
+
+
+@bp.route("/version")
+def version():
+    response = jsonify(get_version_info())
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 #http://127.0.0.1:5000/status para acceder a esta ruta
 @bp.route("/")
 def status():
@@ -25,8 +46,9 @@ def status():
         yo = Organization.query.first()
         if yo is not None:
             return "ok"
-    except Exception as err:
-        for arg in err.args:
-            error = ""
-            error = error + arg
-        return "ko - Error: " + error
+        current_app.logger.error("Fallo al comprobar el estado: no hay ninguna organización")
+    except Exception:
+        current_app.logger.exception("Fallo al comprobar el estado")
+    response = jsonify({"message": "Error al comprobar el estado", "status": 503})
+    response.status_code = 503
+    return response
