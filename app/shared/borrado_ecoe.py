@@ -9,7 +9,7 @@ import shutil
 
 from flask import current_app
 from werkzeug.exceptions import Conflict, NotFound
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 
 from app.model import db
 from app.model.Area import Area
@@ -59,8 +59,33 @@ def jobs_de_la_ecoe(ecoe):
     return [j for j in jobs if j.id not in ajenos]
 
 
+def _horas_limite():
+    return int(current_app.config.get("JOB_TIMEOUT_HOURS", 24))
+
+
+def _ids_muertos(jobs):
+    """Ids de los trabajos sin terminar que se dan por muertos: ``created`` nulo o de hace más del umbral.
+
+    La hora se compara en la base de datos (``func.now()``), el mismo reloj que escribe ``created``.
+    """
+    pendientes = [j.id for j in jobs if not j.complete]
+    if not pendientes:
+        return set()
+    limite = func.timestampadd(text("HOUR"), -_horas_limite(), func.now())
+    filas = db.session.query(Job.id).filter(
+        Job.id.in_(pendientes), or_(Job.created.is_(None), Job.created < limite))
+    return {i for (i,) in filas}
+
+
+def trabajos_vivos_y_muertos(ecoe):
+    """(trabajos de la ECOE sin terminar que aún bloquean, ids de los muertos)."""
+    jobs = jobs_de_la_ecoe(ecoe)
+    muertos = _ids_muertos(jobs)
+    return [j for j in jobs if not j.complete and j.id not in muertos], muertos
+
+
 def hay_trabajo_en_curso(ecoe):
-    return any(not j.complete for j in jobs_de_la_ecoe(ecoe))
+    return bool(trabajos_vivos_y_muertos(ecoe)[0])
 
 
 def _ejecutar(consulta):
@@ -217,6 +242,7 @@ def borrar_ecoe(ecoe, usuario):
         id_ecoe, nombre, id_org, token = ecoe.id, ecoe.name, ecoe.id_organization, ecoe.chrono_token
         _comprobar_borrable(ecoe)
         jobs = jobs_de_la_ecoe(ecoe)
+        muertos = len(_ids_muertos(jobs))
         ids_jobs = [j.id for j in jobs]
         ficheros = [(j.name, j.file) for j in jobs if j.file]
         _borrar_filas(id_ecoe)
@@ -228,8 +254,8 @@ def borrar_ecoe(ecoe, usuario):
         raise
 
     logger.info(
-        "ECOE %s «%s» (organización %s) borrada definitivamente por el usuario %s (%s)",
-        id_ecoe, nombre, id_org, id_usuario, correo,
+        "ECOE %s «%s» (organización %s) borrada definitivamente por el usuario %s (%s); trabajos muertos descartados: %d",
+        id_ecoe, nombre, id_org, id_usuario, correo, muertos,
     )
     _borrar_ficheros(id_ecoe, ficheros)
     _borrar_cronometro(id_ecoe, token)

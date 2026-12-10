@@ -340,6 +340,103 @@ def test_trabajo_en_curso_da_409(app, datos, patron):
     assert sum(_filas(ids).values()) == _total(ids)
 
 
+def _job_con_edad(datos, e, horas, complete=False):
+    """Trabajo de la ECOE creado hace ``horas`` (hora de la base, como ``created``); ``None`` = ``created`` nulo."""
+    from sqlalchemy import func, text
+
+    from app.model import db
+    from app.model.Job import Job
+
+    jid = f"edad-{uuid.uuid4().hex[:8]}"
+    db.session.add(Job(id=jid, name=f"app.jobs.ecoe.export_data(id_ecoe={e})", description="x",
+                       user_id=datos["coordinador"].id, complete=complete, file=f"{jid}.zip"))
+    db.session.commit()
+    creado = None if horas is None else func.timestampadd(text("HOUR"), -horas, func.now())
+    Job.query.filter(Job.id == jid).update({"created": creado}, synchronize_session=False)
+    db.session.commit()
+    return jid
+
+
+def test_trabajo_muerto_de_25_horas_no_bloquea_y_se_borra(app, datos, archivo):
+    from app.model import db
+    from app.model.Job import Job
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Muerto {datos['s']}")
+    e = _id_ecoe(ids)
+    jid = _job_con_edad(datos, e, 25)
+    (archivo / f"{jid}.zip").write_text("zip")
+
+    assert _borrar(app, datos["admin_a"], e).status_code == 204
+
+    db.session.rollback()
+    assert Job.query.filter(Job.id == jid).count() == 0
+    assert not (archivo / f"{jid}.zip").exists()
+
+
+def test_trabajo_de_23_horas_sigue_bloqueando(app, datos):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Vivo {datos['s']}")
+    e = _id_ecoe(ids)
+    _job_con_edad(datos, e, 23)
+
+    resp = _borrar(app, datos["admin_a"], e)
+
+    assert resp.status_code == 409
+    assert resp.get_json()["message"] == "La ECOE tiene un trabajo en curso; espera a que termine"
+
+
+def test_trabajo_con_created_nulo_se_da_por_muerto(app, datos):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Nulo {datos['s']}")
+    e = _id_ecoe(ids)
+    _job_con_edad(datos, e, None)
+
+    assert _borrar(app, datos["admin_a"], e).status_code == 204
+
+
+def test_umbral_configurable(app, datos):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Umbral {datos['s']}")
+    e = _id_ecoe(ids)
+    _job_con_edad(datos, e, 3)
+    previo = app.config.get("JOB_TIMEOUT_HOURS")
+    try:
+        app.config["JOB_TIMEOUT_HOURS"] = 24
+        assert _borrar(app, datos["admin_a"], e).status_code == 409
+        app.config["JOB_TIMEOUT_HOURS"] = 2
+        assert _borrar(app, datos["admin_a"], e).status_code == 204
+    finally:
+        app.config["JOB_TIMEOUT_HOURS"] = previo
+
+
+def test_umbral_por_variable_de_entorno():
+    import importlib
+
+    import configs
+
+    previo = os.environ.get("OPENECOE_JOB_TIMEOUT_HOURS")
+    try:
+        os.environ["OPENECOE_JOB_TIMEOUT_HOURS"] = "6"
+        assert importlib.reload(configs).BaseConfig.JOB_TIMEOUT_HOURS == 6
+    finally:
+        if previo is None:
+            os.environ.pop("OPENECOE_JOB_TIMEOUT_HOURS", None)
+        else:
+            os.environ["OPENECOE_JOB_TIMEOUT_HOURS"] = previo
+        importlib.reload(configs)
+
+
+def test_log_indica_trabajos_muertos_descartados(app, datos, caplog):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"LogMuertos {datos['s']}")
+    e = _id_ecoe(ids)
+    _job_con_edad(datos, e, 30)
+    _job_con_edad(datos, e, None)
+    _job_con_edad(datos, e, 30, complete=True)
+
+    with caplog.at_level(logging.INFO, logger="app.shared.borrado_ecoe"):
+        assert _borrar(app, datos["admin_a"], e).status_code == 204
+
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any("trabajos muertos descartados: 2" in m for m in infos), infos
+
+
 def test_trabajo_en_curso_de_otra_ecoe_no_bloquea(app, datos):
     from app.model import db
     from app.model.Job import Job
