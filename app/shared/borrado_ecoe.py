@@ -86,8 +86,9 @@ def _borrar_filas(id_ecoe):
     estudiantes = select(Student.id).where(Student.id_ecoe == id_ecoe)
     preguntas = select(Question.id).where(Question.id_station.in_(estaciones))
     etapas = select(Stage.id).where(Stage.id_ecoe == id_ecoe)
-    agendas = select(Schedule.id).where(or_(
-        Schedule.id_ecoe == id_ecoe, Schedule.id_stage.in_(etapas), Schedule.id_station.in_(estaciones)))
+    # MySQL no deja borrar de una tabla con una subconsulta sobre ella misma: se leen los ids antes.
+    agendas = [i for (i,) in db.session.execute(select(Schedule.id).where(or_(
+        Schedule.id_ecoe == id_ecoe, Schedule.id_stage.in_(etapas), Schedule.id_station.in_(estaciones))))]
     turnos = select(Shift.id).where(Shift.id_ecoe == id_ecoe)
     rondas = select(Round.id).where(Round.id_ecoe == id_ecoe)
 

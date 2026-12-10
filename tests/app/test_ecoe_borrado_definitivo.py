@@ -201,10 +201,32 @@ def datos(app, archivo, chrono):
     evaluador = _user(org_a, f"evaluador-{s}@test.es", roles=[RoleType.EVAL])
     coordinador = _user(org_a, f"coord-{s}@test.es", roles=[RoleType.USER])
     db.session.commit()
-    return {
+    yield {
         "s": s, "org_a": org_a, "org_b": org_b, "admin_a": admin_a, "admin_b": admin_b,
         "superadmin": superadmin, "marca": marca, "evaluador": evaluador, "coordinador": coordinador,
     }
+    _limpiar_datos([org_a.id, org_b.id])
+
+
+def _limpiar_datos(ids_org):
+    """Quita lo que crea el test: los listados paginados de otros tests no deben llenarse de restos."""
+    from app.model import db
+    from app.model.ECOE import ECOE
+    from app.model.Job import Job
+    from app.model.Organization import Organization
+    from app.model.User import Permission, Role, User
+    from app.shared import borrado_ecoe
+
+    db.session.rollback()
+    for ecoe in ECOE.query.filter(ECOE.id_organization.in_(ids_org)).all():
+        borrado_ecoe.borrar_ecoe(ecoe, User.query.filter(User.id_organization.in_(ids_org)).first())
+    ids_user = [u.id for u in User.query.filter(User.id_organization.in_(ids_org))]
+    Job.query.filter(Job.user_id.in_(ids_user)).delete(synchronize_session=False)
+    Permission.query.filter(Permission.id_user.in_(ids_user)).delete(synchronize_session=False)
+    Role.query.filter(Role.id_user.in_(ids_user)).delete(synchronize_session=False)
+    User.query.filter(User.id.in_(ids_user)).delete(synchronize_session=False)
+    Organization.query.filter(Organization.id.in_(ids_org)).delete(synchronize_session=False)
+    db.session.commit()
 
 
 def _borrar(app, usuario, ecoe_id):
@@ -436,6 +458,7 @@ def test_todo_o_nada_si_algo_falla(app, datos, monkeypatch, chrono):
     from app.model.ECOE import ECOE
 
     assert ECOE.query.get(_id_ecoe(ids)).status.value == "ARCHIVED"
+    monkeypatch.undo()  # el limpiado de `datos` necesita el borrado real
 
 
 def test_no_borra_trabajos_enlazados_por_otras(app, datos):
