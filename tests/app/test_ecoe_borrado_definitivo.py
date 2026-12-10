@@ -1,0 +1,499 @@
+import base64
+import logging
+import os
+import uuid
+
+import pytest
+
+PASSWORD = "1234567890"
+API = "/backend/api/v1"
+
+
+def _auth(email):
+    # El contexto de app es de sesión: la identidad de Flask-Principal queda en `g`.
+    from flask import g
+
+    for clave in ("_login_user", "identity"):
+        g.pop(clave, None)
+    token = base64.b64encode(f"{email}:{PASSWORD}".encode()).decode()
+    return {"Authorization": f"Basic {token}"}
+
+
+@pytest.fixture(autouse=True)
+def limpiar_g():
+    from flask import g
+
+    def _limpiar():
+        for clave in ("_login_user", "identity"):
+            g.pop(clave, None)
+
+    _limpiar()
+    yield
+    _limpiar()
+
+
+def _org(nombre):
+    from app.model import db
+    from app.model.Organization import Organization
+
+    org = Organization(name=nombre)
+    db.session.add(org)
+    db.session.flush()
+    return org
+
+
+def _user(org, email, roles=(), **extra):
+    from app.model import db
+    from app.model.User import Role, User
+
+    user = User()
+    user.id_organization = org.id
+    user.email = email
+    user.password = "x"
+    user.name = "T"
+    user.surname = "T"
+    for clave, valor in extra.items():
+        setattr(user, clave, valor)
+    db.session.add(user)
+    db.session.flush()
+    user.encode_password(PASSWORD)
+    for rol in roles:
+        db.session.add(Role(id_user=user.id, name=rol))
+    db.session.flush()
+    return user
+
+
+def _ecoe_completa(org, coordinador, nombre, estado="ARCHIVED", token=None):
+    """ECOE con filas en todas las tablas que cuelgan de ella. Devuelve sus ids por tabla."""
+    import datetime
+    from decimal import Decimal
+
+    from app.model import db
+    from app.model.Area import Area
+    from app.model.ECOE import ECOE, ECOEstatus
+    from app.model.Event import Event
+    from app.model.Job import Job
+    from app.model.Planner import Planner
+    from app.model.Question import Block, Question
+    from app.model.ReportTemplate import ReportTemplate
+    from app.model.Round import Round
+    from app.model.Schedule import Schedule
+    from app.model.Shift import Shift
+    from app.model.Stage import Stage
+    from app.model.Station import Station
+    from app.model.Student import Answer, Student
+    from app.model.User import Permission, RoleType
+
+    ecoe = ECOE(name=nombre, id_organization=org.id, id_coordinator=coordinador.id,
+                status=ECOEstatus(estado), chrono_token=token)
+    db.session.add(ecoe)
+    db.session.flush()
+    e = ecoe.id
+    sufijo = uuid.uuid4().hex[:8]
+
+    area = Area(id_ecoe=e, name="A", code="1")
+    stage = Stage(id_ecoe=e, duration=60, order=1, name="S")
+    padre = Station(id_ecoe=e, name="P", order=1, id_manager=coordinador.id)
+    shift = Shift(id_ecoe=e, shift_code="T1", time_start=datetime.datetime(2030, 1, 1, 9, 0))
+    ronda = Round(id_ecoe=e, round_code="R1", description="R1")
+    db.session.add_all([area, stage, padre, shift, ronda])
+    db.session.flush()
+    hija = Station(id_ecoe=e, name="H", order=2, id_manager=coordinador.id, id_parent_station=padre.id)
+    nieta = Station(id_ecoe=e, name="N", order=3, id_manager=coordinador.id)
+    db.session.add_all([hija, nieta])
+    db.session.flush()
+    nieta.id_parent_station = hija.id
+    bloque = Block(id_station=padre.id, name="B", order=1)
+    planner = Planner(id_shift=shift.id, id_round=ronda.id)
+    db.session.add_all([bloque, planner])
+    db.session.flush()
+    pregunta = Question(id_area=area.id, id_station=padre.id, order=1, id_block=bloque.id,
+                        question_schema="{}", max_points=Decimal("1.00"))
+    estudiante = Student(id_ecoe=e, id_planner=planner.id, name="E", surnames="S" + sufijo, dni="1")
+    schedule = Schedule(id_ecoe=e, id_stage=stage.id, id_station=padre.id)
+    db.session.add_all([pregunta, estudiante, schedule, ReportTemplate(id_ecoe=e, html="<p/>")])
+    db.session.flush()
+    evento = Event(time=1, id_schedule=schedule.id)
+    respuesta = Answer(id_station=padre.id, id_student=estudiante.id, id_question=pregunta.id,
+                       answer_schema="{}", points=Decimal("1.00"))
+    evaluador = _user(org, f"eval-{sufijo}@test.es", roles=[RoleType.EVAL])
+    perm_ecoe = Permission(id_user=evaluador.id, name="read", id_object=e, object="ecoes")
+    perm_est = Permission(id_user=evaluador.id, name="evaluate", id_object=hija.id, object="stations")
+    job_informes = Job(id=f"jr-{sufijo}", name=f"app.jobs.statistics.generate_reports(id_ecoe={e})",
+                       description="r", user_id=coordinador.id, complete=True, file=f"grades-ecoe{e}.zip")
+    job_csv = Job(id=f"jc-{sufijo}", name=f"app.jobs.statistics.get_ecoe_data_csv(ecoe_id={e})",
+                  description="c", user_id=coordinador.id, complete=True, file=f"ecoe_{e}_data.csv")
+    job_open = Job(id=f"jo-{sufijo}", name=f"app.jobs.ecoe.export_data(id_ecoe={e})",
+                   description="o", user_id=coordinador.id, complete=True, file=f"opendata_{e}.zip")
+    db.session.add_all([evento, respuesta, perm_ecoe, perm_est, job_informes, job_csv, job_open])
+    db.session.flush()
+    ecoe.id_job_reports = job_informes.id
+    ecoe.id_job_csv = job_csv.id
+    db.session.commit()
+    return {
+        "ecoe": [e], "area": [area.id], "stage": [stage.id], "station": [padre.id, hija.id, nieta.id],
+        "shift": [shift.id], "round": [ronda.id], "block": [bloque.id], "planner": [planner.id],
+        "question": [pregunta.id], "student": [estudiante.id], "schedule": [schedule.id],
+        "event": [evento.id], "answer": [respuesta.id], "permission": [perm_ecoe.id, perm_est.id],
+        "job": [job_informes.id, job_csv.id, job_open.id], "report_template": [
+            r.id for r in ReportTemplate.query.filter_by(id_ecoe=e)],
+        "_ecoe_id": e,
+    }
+
+
+def _filas(ids):
+    """Nº de filas que quedan de esos ids, por tabla."""
+    from app.model import db
+
+    db.session.expire_all()
+    tablas = db.metadata.tables
+    resto = {}
+    for tabla, valores in ids.items():
+        if tabla.startswith("_") or not valores:
+            continue
+        t = tablas[tabla]
+        n = db.session.execute(t.select().where(t.c.id.in_(valores))).fetchall()
+        if n:
+            resto[tabla] = len(n)
+    return resto
+
+
+def _total(ids):
+    return sum(len(v) for k, v in ids.items() if not k.startswith("_"))
+
+
+@pytest.fixture
+def archivo(app, tmp_path):
+    previo = app.config.get("DEFAULT_ARCHIVE_ROUTE")
+    app.config["DEFAULT_ARCHIVE_ROUTE"] = str(tmp_path)
+    yield tmp_path
+    app.config["DEFAULT_ARCHIVE_ROUTE"] = previo
+
+
+@pytest.fixture
+def chrono(monkeypatch):
+    """Sustituye delete_config: cuenta las llamadas; `fallo` hace que lance."""
+    from app.model.ECOE import ECOE
+
+    estado = {"llamadas": [], "fallo": None}
+
+    def falso(self):
+        estado["llamadas"].append((self.id, self.chrono_token))
+        if estado["fallo"]:
+            raise estado["fallo"]
+
+    monkeypatch.setattr(ECOE, "delete_config", falso)
+    return estado
+
+
+@pytest.fixture
+def datos(app, archivo, chrono):
+    from app.model import db
+    from app.model.User import RoleType
+
+    s = uuid.uuid4().hex[:8]
+    org_a = _org(f"Org A {s}")
+    org_b = _org(f"Org B {s}")
+    admin_a = _user(org_a, f"admin-a-{s}@test.es", roles=[RoleType.ADMIN])
+    admin_b = _user(org_b, f"admin-b-{s}@test.es", roles=[RoleType.ADMIN])
+    superadmin = _user(org_a, f"super-{s}@test.es", roles=[RoleType.SUPERADMIN])
+    marca = _user(org_b, f"marca-{s}@test.es", is_superadmin=True)
+    evaluador = _user(org_a, f"evaluador-{s}@test.es", roles=[RoleType.EVAL])
+    coordinador = _user(org_a, f"coord-{s}@test.es", roles=[RoleType.USER])
+    db.session.commit()
+    return {
+        "s": s, "org_a": org_a, "org_b": org_b, "admin_a": admin_a, "admin_b": admin_b,
+        "superadmin": superadmin, "marca": marca, "evaluador": evaluador, "coordinador": coordinador,
+    }
+
+
+def _borrar(app, usuario, ecoe_id):
+    return app.test_client().delete(f"{API}/ecoes/archive/{ecoe_id}", headers=_auth(usuario.email))
+
+
+def _id_ecoe(ids):
+    return ids["_ecoe_id"]
+
+
+def test_borrado_completo_y_vecina_intacta(app, datos):
+    d = datos
+    ids = _ecoe_completa(d["org_a"], d["coordinador"], f"Borrar {d['s']}")
+    vecina = _ecoe_completa(d["org_a"], d["coordinador"], f"Vecina {d['s']}")
+    otra_org = _ecoe_completa(d["org_b"], d["admin_b"], f"OtraOrg {d['s']}")
+    assert _filas(ids) and _total(ids) == sum(_filas(ids).values())
+
+    resp = _borrar(app, d["admin_a"], _id_ecoe(ids))
+
+    assert resp.status_code == 204, resp.get_data(as_text=True)
+    assert resp.get_data() == b""
+    assert _filas(ids) == {}
+    assert sum(_filas(vecina).values()) == _total(vecina)
+    assert sum(_filas(otra_org).values()) == _total(otra_org)
+
+
+@pytest.mark.parametrize("quien", ["superadmin", "marca", "admin_a"])
+def test_pueden_borrar(app, datos, quien):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Perm {datos['s']}")
+
+    resp = _borrar(app, datos[quien], _id_ecoe(ids))
+
+    assert resp.status_code == 204, resp.get_data(as_text=True)
+    assert _filas(ids) == {}
+
+
+@pytest.mark.parametrize("quien", ["admin_b", "evaluador", "coordinador"])
+def test_no_pueden_borrar(app, datos, quien):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Prohibido {datos['s']}")
+
+    resp = _borrar(app, datos[quien], _id_ecoe(ids))
+
+    assert resp.status_code == 403, resp.get_data(as_text=True)
+    assert sum(_filas(ids).values()) == _total(ids)
+
+
+@pytest.mark.parametrize("estado", ["DRAFT", "PUBLISHED"])
+def test_activa_da_409(app, datos, estado):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Activa {datos['s']}", estado=estado)
+
+    resp = _borrar(app, datos["admin_a"], _id_ecoe(ids))
+
+    assert resp.status_code == 409
+    assert resp.get_json()["message"] == "Solo se puede borrar una ECOE archivada"
+    assert sum(_filas(ids).values()) == _total(ids)
+
+
+@pytest.mark.parametrize("patron", [
+    "app.jobs.statistics.generate_reports(id_ecoe={e})",
+    "app.jobs.statistics.get_ecoe_data_csv(ecoe_id={e})",
+    "app.jobs.ecoe.export_data(id_ecoe={e})",
+])
+def test_trabajo_en_curso_da_409(app, datos, patron):
+    from app.model import db
+    from app.model.Job import Job
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Trabajo {datos['s']}")
+    e = _id_ecoe(ids)
+    db.session.add(Job(id=f"en-curso-{uuid.uuid4().hex[:8]}", name=patron.format(e=e), description="x",
+                       user_id=datos["coordinador"].id, complete=False))
+    db.session.commit()
+
+    resp = _borrar(app, datos["admin_a"], e)
+
+    assert resp.status_code == 409
+    assert resp.get_json()["message"] == "La ECOE tiene un trabajo en curso; espera a que termine"
+    assert sum(_filas(ids).values()) == _total(ids)
+
+
+def test_trabajo_en_curso_de_otra_ecoe_no_bloquea(app, datos):
+    from app.model import db
+    from app.model.Job import Job
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Libre {datos['s']}")
+    e = _id_ecoe(ids)
+    # El id 10x+... no debe confundirse con otro que empiece igual
+    db.session.add(Job(id=f"otro-{uuid.uuid4().hex[:8]}", name=f"app.jobs.ecoe.export_data(id_ecoe={e}0)",
+                       description="x", user_id=datos["coordinador"].id, complete=False))
+    db.session.commit()
+
+    assert _borrar(app, datos["admin_a"], e).status_code == 204
+
+
+def test_no_existe_da_404(app, datos):
+    resp = _borrar(app, datos["admin_a"], 99999999)
+
+    assert resp.status_code == 404
+
+
+def test_archivar_sigue_archivando(app, datos):
+    from app.model import db
+    from app.model.ECOE import ECOE
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Archivar {datos['s']}", estado="DRAFT")
+    e = _id_ecoe(ids)
+
+    resp = app.test_client().delete(f"{API}/ecoes/{e}", headers=_auth(datos["admin_a"].email))
+
+    assert resp.status_code == 204
+    db.session.expire_all()
+    assert ECOE.query.get(e).status.value == "ARCHIVED"
+
+
+def test_nombre_reutilizable(app, datos):
+    from app.model import db
+    from app.model.ECOE import ECOE
+
+    nombre = f"Reutilizar {datos['s']}"
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], nombre)
+    assert ECOE.name_exists(nombre, datos["org_a"].id)
+
+    assert _borrar(app, datos["admin_a"], _id_ecoe(ids)).status_code == 204
+
+    db.session.expire_all()
+    assert not ECOE.name_exists(nombre, datos["org_a"].id)
+    resp = app.test_client().post(f"{API}/ecoes", json={"name": nombre}, headers=_auth(datos["admin_a"].email))
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+
+
+def test_borra_ficheros(app, datos, archivo):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Ficheros {datos['s']}")
+    e = _id_ecoe(ids)
+    propios = [f"grades-ecoe{e}.zip", f"ecoe_{e}_data.csv", f"opendata_{e}.zip"]
+    for nombre in propios:
+        (archivo / nombre).write_text("x")
+    (archivo / f"ecoe-{e}").mkdir()
+    (archivo / f"ecoe-{e}" / "grades-x.pdf").write_text("x")
+    ajeno = archivo / "grades-ecoe1.zip"
+    ajeno.write_text("x")
+
+    resp = _borrar(app, datos["admin_a"], e)
+
+    assert resp.status_code == 204
+    assert sorted(os.listdir(archivo)) == ["grades-ecoe1.zip"]
+    assert ajeno.exists()
+
+
+def test_fichero_que_no_existe_no_es_error(app, datos, archivo):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"SinFicheros {datos['s']}")
+
+    assert _borrar(app, datos["admin_a"], _id_ecoe(ids)).status_code == 204
+    assert os.listdir(archivo) == []
+
+
+def test_fallo_al_borrar_ficheros_no_deshace(app, datos, monkeypatch, caplog):
+    from app.model.Job import Job
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"FalloFichero {datos['s']}")
+
+    def falla(self):
+        raise OSError("disco")
+
+    monkeypatch.setattr(Job, "del_job_file", falla)
+    with caplog.at_level(logging.INFO, logger="app.shared.borrado_ecoe"):
+        resp = _borrar(app, datos["admin_a"], _id_ecoe(ids))
+
+    assert resp.status_code == 204
+    assert _filas(ids) == {}
+    assert any(r.levelno == logging.WARNING for r in caplog.records)
+
+
+def test_cronometro_se_pide_borrar(app, datos, chrono):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Crono {datos['s']}", token="tok")
+    e = _id_ecoe(ids)
+
+    assert _borrar(app, datos["admin_a"], e).status_code == 204
+    assert chrono["llamadas"] == [(e, "tok")]
+
+
+def test_fallo_del_cronometro_no_deshace(app, datos, chrono, caplog):
+    from app.model.ECOE import ChronoTimeout
+
+    chrono["fallo"] = ChronoTimeout(url="http://chrono")
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"CronoFalla {datos['s']}", token="tok")
+    e = _id_ecoe(ids)
+
+    with caplog.at_level(logging.INFO, logger="app.shared.borrado_ecoe"):
+        resp = _borrar(app, datos["admin_a"], e)
+
+    assert resp.status_code == 204
+    assert chrono["llamadas"] == [(e, "tok")]
+    assert _filas(ids) == {}
+    avisos = [r for r in caplog.records if r.levelno == logging.WARNING and str(e) in r.getMessage()]
+    assert avisos
+
+
+def test_log_info_con_ecoe_organizacion_y_usuario(app, datos, caplog):
+    nombre = f"Log {datos['s']}"
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], nombre)
+    e = _id_ecoe(ids)
+    admin = datos["admin_a"]
+
+    with caplog.at_level(logging.INFO, logger="app.shared.borrado_ecoe"):
+        assert _borrar(app, admin, e).status_code == 204
+
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any(
+        str(e) in m and nombre in m and str(datos["org_a"].id) in m and str(admin.id) in m and admin.email in m
+        for m in infos
+    ), infos
+
+
+def test_todo_o_nada_si_algo_falla(app, datos, monkeypatch, chrono):
+    from app.shared import borrado_ecoe
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"TodoNada {datos['s']}", token="tok")
+
+    def falla(id_ecoe):
+        raise RuntimeError("fallo a mitad")
+
+    monkeypatch.setattr(borrado_ecoe, "_borrar_estaciones", falla)
+
+    resp = _borrar(app, datos["admin_a"], _id_ecoe(ids))
+
+    assert resp.status_code == 500
+    assert sum(_filas(ids).values()) == _total(ids)
+    assert chrono["llamadas"] == []
+    from app.model import db
+    from app.model.ECOE import ECOE
+
+    assert ECOE.query.get(_id_ecoe(ids)).status.value == "ARCHIVED"
+
+
+def test_no_borra_trabajos_enlazados_por_otras(app, datos):
+    from app.model import db
+    from app.model.Job import Job
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Jobs {datos['s']}")
+    ajeno = Job(id=f"ajeno-{datos['s']}", name="app.jobs.statistics.get_ecoe_data_csv(ecoe_id=1)",
+                description="x", user_id=datos["coordinador"].id, complete=True)
+    db.session.add(ajeno)
+    db.session.commit()
+
+    assert _borrar(app, datos["admin_a"], _id_ecoe(ids)).status_code == 204
+    assert db.session.get(Job, ajeno.id) is not None
+
+
+# --- exportar archivada ---
+
+def _exportar(app, usuario, ecoe_id, ruta="archive/%d/export"):
+    return app.test_client().get(f"{API}/ecoes/{ruta % ecoe_id}", headers=_auth(usuario.email))
+
+
+def test_exportar_archivada_mismo_formato_que_activa(app, datos):
+    from app.model import db
+    from app.model.ECOE import ECOE, ECOEstatus
+
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"Exportar {datos['s']}")
+    e = _id_ecoe(ids)
+
+    resp = _exportar(app, datos["admin_a"], e)
+
+    assert resp.status_code == 200, resp.get_data(as_text=True)
+    archivada = resp.get_json()
+    assert set(archivada) == {"areas", "stations", "shifts", "rounds", "stages"}
+    assert len(archivada["stations"]) == 1 and len(archivada["areas"]) == 1
+
+    # Activa: la ruta de siempre da lo mismo y la de archivadas da 404
+    ECOE.query.get(e).status = ECOEstatus.DRAFT
+    db.session.commit()
+    activa = _exportar(app, datos["superadmin"], e, ruta="%d/export")
+    assert activa.status_code == 200, activa.get_data(as_text=True)
+    assert activa.get_json() == archivada
+    assert _exportar(app, datos["admin_a"], e).status_code == 404
+
+
+@pytest.mark.parametrize("quien", ["superadmin", "marca", "admin_a"])
+def test_pueden_exportar(app, datos, quien):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"ExpOk {datos['s']}")
+
+    assert _exportar(app, datos[quien], _id_ecoe(ids)).status_code == 200
+
+
+@pytest.mark.parametrize("quien", ["admin_b", "evaluador", "coordinador"])
+def test_no_pueden_exportar(app, datos, quien):
+    ids = _ecoe_completa(datos["org_a"], datos["coordinador"], f"ExpNo {datos['s']}")
+
+    assert _exportar(app, datos[quien], _id_ecoe(ids)).status_code == 403
+
+
+def test_exportar_no_existe_da_404(app, datos):
+    assert _exportar(app, datos["admin_a"], 99999999).status_code == 404

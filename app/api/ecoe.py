@@ -26,7 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api import export
 from app.api._mainresource import MainManager, OpenECOEResource
 from app.api.jobs import JobResource
-from app.api.user import RoleType, forbid, is_org_admin, is_superadmin
+from app.api.user import RoleType, forbid, is_org_admin, is_superadmin, is_superadmin_user
 from app.jobs import ecoe as jobs_ecoe
 from app.jobs import statistics as jobs_statistics
 from app.model.Area import Area
@@ -34,6 +34,7 @@ from app.model.ECOE import ECOE, NOMBRE_ECOE_VACIO, ChronoNotFound, ChronoTimeou
 from app.model.Job import Job
 from app.model.ReportTemplate import ReportTemplate
 from app.model.User import PermissionType
+from app.shared import borrado_ecoe
 import os
 from flask import send_file, current_app, request
 from app.statistics import  resultados_evaluativo_ecoe, get_results_for_area, get_items_score, get_questions_data, get_students_planners
@@ -478,6 +479,41 @@ class EcoeResource(OpenECOEResource):
     def restore_from_archive(self, id) -> fields.Inline("self"):
         item = self.manager.read(id, source=Location.ARCHIVE_ONLY)
         return self.manager.update(item, {"status": ECOEstatus.DRAFT})
+
+    @staticmethod
+    def _archivada_para_administrar(id):
+        """ECOE archivada que el usuario actual puede borrar o exportar: superadministrador o
+        administrador de su organización. Primero el rol (403), después la existencia (404)."""
+        superadmin = is_superadmin() or is_superadmin_user(current_user)
+        if not (superadmin or is_org_admin()):
+            raise Forbidden("No tienes permisos para gestionar esta ECOE.")
+        ecoe = ECOE.query.get(id)
+        if ecoe is None:
+            raise NotFound(description="ECOE no encontrada")
+        if not superadmin and current_user.id_organization != ecoe.id_organization:
+            raise Forbidden("No tienes permisos para gestionar esta ECOE.")
+        return ecoe
+
+    @Route.DELETE("/archive/<int:id>", rel="destroyArchived")
+    def destroy_archived(self, id):
+        ecoe = self._archivada_para_administrar(id)
+        if ecoe.status != ECOEstatus.ARCHIVED:
+            raise Conflict(description="Solo se puede borrar una ECOE archivada")
+        if borrado_ecoe.hay_trabajo_en_curso(ecoe):
+            raise Conflict(description="La ECOE tiene un trabajo en curso; espera a que termine")
+        try:
+            borrado_ecoe.borrar_ecoe(ecoe, current_user)
+        except Exception:
+            logger.exception("Error al borrar definitivamente la ECOE %s", id)
+            raise InternalServerError(description="No se pudo borrar la ECOE; no se ha borrado nada")
+        return None, 204
+
+    @Route.GET("/archive/<int:id>/export", rel="exportArchived")
+    def export_archived(self, id) -> fields.Any():
+        ecoe = self._archivada_para_administrar(id)
+        if ecoe.status != ECOEstatus.ARCHIVED:
+            raise NotFound(description="ECOE archivada no encontrada")
+        return ecoe.export()
 
 
     @ItemRoute.POST("/stations/clone")
